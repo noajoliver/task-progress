@@ -19,7 +19,7 @@ const confirmClear = atom({ plugin: 'task-progress', key: 'confirmClear' } as co
 // The checklist mirrored last: its header, and a number that grows with each new list.
 const checklist = atom(
   { plugin: 'task-progress', key: 'checklist' } as const,
-  { header: '', list: 0 } satisfies ChecklistState,
+  {} as Record<string, ChecklistState>,
   { shape: 'checklist-1' },
 )
 
@@ -181,6 +181,12 @@ type Step = { line: number; depth: number; status: TaskStatus; subject: string }
 // headerLine: the index of the header in lines, -1 when the list has none.
 type Checklist = { header: string; headerLine: number; lines: string[]; steps: Step[] }
 
+const NO_LIST: ChecklistState = { header: '', list: 0 }
+
+// A step's or header's text as its identity: bold marks and runs of spaces are
+// how it was written this time, not what it says.
+const plain = (text: string): string => text.replace(/\*\*/g, '').replace(/\s+/g, ' ').trim()
+
 const STEP_STATUS: Record<string, TaskStatus> = {
   '✓': 'completed',
   '✱': 'in_progress',
@@ -197,7 +203,7 @@ const parseChecklist = (text: string): Checklist => {
     const match = STEP.exec(raw)
     if (match === null) {
       if (headerLine === -1 && raw.trim() !== '' && steps.length === 0) {
-        header = raw.trim().replace(SUMMARY, '')
+        header = plain(raw.replace(SUMMARY, ''))
         headerLine = line
       }
       return
@@ -207,7 +213,7 @@ const parseChecklist = (text: string): Checklist => {
       line,
       depth: Math.floor(indent.replace(/\t/g, '  ').length / 2),
       status: STEP_STATUS[mark] ?? 'pending',
-      subject,
+      subject: plain(subject),
     })
   })
   return { header, headerLine, lines, steps }
@@ -216,11 +222,16 @@ const parseChecklist = (text: string): Checklist => {
 const checklistPrefix = (loop: string, list: number) => `check:${loop}:${list}:`
 
 // The ids of a list's steps, in order: a step keeps its id while its text and
-// its parent stay the same, so the agents under it stay put.
+// its parent stay the same, so the agents under it stay put. A new step never
+// takes an id an agent still names, so a step that left takes its agents along.
 const stepIds = (m: Model, prefix: string, steps: Step[]): string[] => {
   const old = m.tasks.filter(t => t.id.startsWith(prefix))
-  let next = old.reduce((n, t) => {
-    const k = Number(t.id.slice(prefix.length))
+  const used = [
+    ...old.map(t => t.id),
+    ...m.agents.flatMap(a => (a.parentTask?.startsWith(prefix) ? [a.parentTask] : [])),
+  ]
+  let next = used.reduce((n, id) => {
+    const k = Number(id.slice(prefix.length))
     return Number.isInteger(k) && k >= n ? k + 1 : n
   }, 0)
   const taken = new Set<string>()
@@ -311,13 +322,31 @@ const renderChecklist = (m: Model, list: Checklist, ids: readonly string[]): str
     activity: {},
   }
   const all = buildTree(mine).map(measure).reduce(plus, ZERO)
+  // The count is of the steps with no sub-steps, as the card lists them; a step
+  // under a finished one is finished too. The percentage weighs the agents in.
+  let count = 0
+  let doneCount = 0
+  const closed: boolean[] = []
+  list.steps.forEach((step, i) => {
+    let parent = -1
+    for (let j = i - 1; j >= 0; j--)
+      if (list.steps[j]!.depth < step.depth) {
+        parent = j
+        break
+      }
+    closed[i] = step.status === 'completed' || (parent >= 0 && closed[parent] === true)
+    const isLeaf = list.steps[i + 1] === undefined || list.steps[i + 1]!.depth <= step.depth
+    if (!isLeaf) return
+    count++
+    if (closed[i]) doneCount++
+  })
   const stepAt = new Map(list.steps.map((step, i) => [step.line, { step, id: ids[i] }]))
 
   const out: string[] = []
   list.lines.forEach((raw, line) => {
     if (AGENT_LINE.test(raw)) return
     if (line === list.headerLine) {
-      const summary = all.count > 0 ? ` · ${all.doneCount}/${all.count} · ${percent(all)}%` : ''
+      const summary = ` · ${doneCount}/${count} · ${percent(all)}%`
       out.push(`${list.header}${summary}`)
       return
     }
@@ -550,7 +579,15 @@ export const register: Register = (on, options) => {
     on('prompt.compose', async ($, e, next) => {
       const { sections } = await next(e)
       // A project thread has the checklist and no task list: coach the checklist.
-      const isChecklist = e.tools.includes(CHECKLIST_TOOL) && !e.tools.includes('TaskCreate')
+      // The request's tools may leave deferred ones out, so ask the session's too.
+      const names = new Set(e.tools)
+      try {
+        for (const t of await $.tool.list()) names.add(t.name)
+      } catch {
+        // The request's own list stands.
+      }
+      const isChecklist =
+        names.has(CHECKLIST_TOOL) && !names.has('TaskCreate') && !names.has('TodoWrite')
       if (isChecklist && !card) return { sections }
       const text = isChecklist ? CHECKLIST_NUDGE : NUDGE
 
@@ -570,14 +607,15 @@ export const register: Register = (on, options) => {
       const list = parseChecklist(e.message)
       if (list.steps.length === 0) return next(e)
       const now = await $.clock.now()
-      const applied = applyChecklist(await read($, model), await read($, checklist), loop, list, now)
+      const state = (await read($, checklist))[loop] ?? NO_LIST
+      const applied = applyChecklist(await read($, model), state, loop, list, now)
       const ran = await next({ ...e, message: renderChecklist(applied.m, list, applied.ids) })
       if (ran.deny !== undefined || ran.isError === true) return ran
       await update($, model, m => {
         const again = applyChecklist(m, applied.state, loop, list, now)
         return again.m
       })
-      await update($, checklist, () => applied.state)
+      await update($, checklist, s => ({ ...s, [loop]: applied.state }))
 
       return ran
     }).catch(($, e, next) => next(e))

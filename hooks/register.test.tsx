@@ -458,3 +458,48 @@ test(
     expect(sections.map(s => s.id)).toEqual(['intro'])
   },
 )
+
+test('a step that left the list does not hand its agents to a new step', async ($, on) => {
+  const sent: string[] = []
+  engine(on, sent)
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await $.tool.call(card('Job\n\n✓ A\n✱ B'))
+  await $.agent.spawn(SPAWN)
+  await $.tool.call(card('Job\n\n✓ A'))
+  await $.tool.call(card('Job\n\n✓ A\n✱ C'))
+  expect(sent[2]).toBe('Job · 1/2 · 50%\n\n✓ A\n✱ C')
+})
+
+test('a step keeps its agents when only its bold or spacing changes', async ($, on) => {
+  const sent: string[] = []
+  engine(on, sent)
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await $.tool.call(card('Job\n\n✱ Write  the tokenizer'))
+  await $.agent.spawn(SPAWN)
+  await $.tool.call(card('**Job**\n\n✓ **Write the tokenizer**'))
+  await $.tool.call(card('Job\n\n✓ Write the tokenizer'))
+  expect(sent[2]).toBe('Job · 1/1 · 100%\n\n✓ Write the tokenizer\n  ✱ ⤷ Helper')
+})
+
+test("a subagent's checklist leaves the main conversation's alone", async ($, on) => {
+  const sent: string[] = []
+  engine(on, sent)
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await $.tool.call(card('Job\n\n✱ Step'))
+  await $.agent.spawn(SPAWN)
+  await $.tool.call({ ...card('Side job\n\n✱ Look'), agentId: 'agent-1' })
+  await $.tool.call(card('Job\n\n✱ Step'))
+  expect(sent[2]).toBe('Job · 0/1 · 0%\n\n✱ Step\n  ✱ ⤷ Helper')
+})
+
+test('a deferred task list keeps the task-list nudge', async ($, on) => {
+  on('prompt.compose', () => ({ sections: [{ id: 'intro', text: 'hi', scope: 'shared' }] }))
+  on('tool.list', () => ({
+    value: [
+      { name: CHECKLIST, description: 'd', mcp: true },
+      { name: 'TaskCreate', description: 'd', mcp: false },
+    ],
+  }))
+  const { sections } = await $.prompt.compose({ ...COMPOSE, tools: [CHECKLIST] })
+  expect(sections[1]?.text).toMatch(/TaskCreate/)
+})

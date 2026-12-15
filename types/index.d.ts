@@ -42,7 +42,7 @@ export type Model = {
   activity: Record<string, Activity>
 }
 
-/** The project-thread checklist mirrored last. */
+/** The project-thread checklist a loop sent last ('main' or an agent id keys it). */
 export type ChecklistState = {
   /** Its header line, without the summary the mod adds. */
   header: string
@@ -56,7 +56,7 @@ declare module 'claude-code' {
       model: Shaped<Model>
       hideDone: boolean
       confirmClear: boolean
-      checklist: Shaped<ChecklistState>
+      checklist: Shaped<Record<string, ChecklistState>>
     }
   }
 }
