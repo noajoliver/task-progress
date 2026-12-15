@@ -18,6 +18,7 @@ What proves the change, by test name, and what each test would catch.
 
 - `claude plugin test .` and `claude plugin validate .`, with the result and count.
 - `/code-review` level run and what it found (fixed, or why not).
+- Codex review on the latest push: findings fixed, or why not.
 - Docs updated in this change (`CLAUDE.md`, `README.md`), or "None".
 
 ## Release notes

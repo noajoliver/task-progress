@@ -21,7 +21,7 @@ Branches and commits:
   main after a merge and never force-pushed while its pull request is open.
 - Commit messages read `Area: what is now true`
   ("Pane: finished rows stay hidden after a clear"). A fix from review names
-  whose finding it was.
+  whose finding it was ("(Codex)").
 - Merge with a merge commit, so each commit's message reaches main.
 
 Opening:
@@ -45,20 +45,27 @@ Opening:
 
   When review fixes rework the design rather than patch it, run it again at
   the same level before asking for the merge go-ahead.
-- Open ready for review, not as a draft. Assign the owner (`noajoliver`).
+- Open ready for review, not as a draft (drafts get no Codex review). Assign the owner (`noajoliver`).
   Pull requests are opened under the owner's own account, where GitHub
   refuses a review request, so assigning is enough.
 
 Review:
+- Codex reviews every push. Every finding gets a reply on its thread, fixed
+  (with the commit) or why not, and the thread is then resolved.
 - Claude may push fixes for review findings and CI failures to a pull
   request's own branch without asking. A change of scope, or of a decision
   the owner made, is the owner's call.
 - Root-cause rule: when a later round finds the same kind of problem as an
   earlier one, fix the rule in one place, with one test that catches every
   site, rather than patch one more site.
+- After three Codex rounds with real findings, Claude sums up for the owner
+  what keeps coming up, and recommends fixing it at the root, splitting the
+  pull request or merging it as it is.
 
 Merging:
-- Ready to merge means the tests pass, every review comment is answered, and
-  the calls to confirm are answered.
+- Ready to merge means the tests pass, every review thread is answered and
+  resolved, the latest Codex review covers the final commit with no open
+  finding (or the owner has said to go past it), and the calls to confirm are
+  answered.
 - Claude then asks the owner for the go-ahead and merges only once given, for
   that pull request.
