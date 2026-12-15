@@ -249,6 +249,8 @@ const AGENT_LINE = /^\s*(?:\*\*)?\s*[✓✱○✗]\s+⤷\s/
 // summary onto the first step and a "›" per level before a sub-step's text.
 const DEPTH_MARK = '›'
 const DEPTH_PREFIX = /^(?:›\s*)+/
+// A step line in three parts: up to its text, the text, and the bold and space after.
+const STEP_PARTS = /^(\s*(?:\*\*)?\s*[✓✱○]\s+)(.+?)(\s*(?:\*\*)?\s*)$/
 
 type Step = { line: number; depth: number; status: TaskStatus; subject: string }
 // headerLine: the index of the header in lines, -1 when the list has none.
@@ -266,6 +268,21 @@ const STEP_STATUS: Record<string, TaskStatus> = {
   '○': 'pending',
 }
 
+// A step's text without what the mod wrote into it: the "›" run (whose length is
+// the step's depth when the card came back without its indents) and, on the
+// first step, the summary. Text that would be left empty stays as written.
+const ownText = (
+  written: string,
+  indentDepth: number,
+  isFirst: boolean,
+): { depth: number; text: string } => {
+  const marks = DEPTH_PREFIX.exec(written)?.[0] ?? ''
+  const depth = Math.max(indentDepth, marks.replace(/\s/g, '').length)
+  let text = written.slice(marks.length)
+  if (isFirst) text = text.replace(SUMMARY, '')
+  return text.trim() === '' ? { depth: indentDepth, text: written } : { depth, text }
+}
+
 const parseChecklist = (text: string): Checklist => {
   const lines = text.split('\n')
   let header = ''
@@ -281,12 +298,13 @@ const parseChecklist = (text: string): Checklist => {
       }
       return
     }
-    const [, indent = '', mark = '', subject = ''] = match
+    const [, indent = '', mark = '', written = ''] = match
+    const { depth, text } = ownText(written, Math.floor(indent.replace(/\t/g, '  ').length / 2), steps.length === 0)
     steps.push({
       line,
-      depth: Math.floor(indent.replace(/\t/g, '  ').length / 2),
+      depth,
       status: STEP_STATUS[mark] ?? 'pending',
-      subject: plain(subject.replace(SUMMARY, '').replace(DEPTH_PREFIX, '')),
+      subject: plain(text),
     })
   })
   return { header, headerLine, lines, steps }
@@ -431,7 +449,8 @@ const AGENT_STEP: Record<AgentNode['status'], string> = {
 }
 
 // The checklist as the card shows it: the header with the list's summary, and
-// under each step the agents spawned for it. The writer's own lines stay as written.
+// under each step the agents spawned for it. The writer's own lines stay as written,
+// but for a "›" per level and the summary on the first step.
 // ids: the steps' ids, in order, as applyChecklist gave them.
 const renderChecklist = (m: Model, list: Checklist, ids: readonly string[]): string => {
   const mine = subtree(m, ids)
@@ -479,14 +498,13 @@ const renderChecklist = (m: Model, list: Checklist, ids: readonly string[]): str
       out.push(raw)
       return
     }
-    // The writer's line, with its own indent, mark and bold, its text written
-    // afresh: a "›" per level, and the summary on the first step.
-    const match = STEP.exec(raw)!
-    const [, indent = '', mark = ''] = match
-    const bold = /^\s*\*\*/.test(raw) && /\*\*\s*$/.test(raw) ? '**' : ''
+    // The writer's line as written, with a "›" per level before its text and the
+    // summary on the first step, in place of any the mod wrote there before.
+    const [, head = '', written = '', end = ''] = STEP_PARTS.exec(raw)!
+    const own = ownText(written, 0, line === firstStep).text
     const depth = step.depth > 0 ? `${DEPTH_MARK.repeat(step.depth)} ` : ''
     const tail = line === firstStep ? summary : ''
-    out.push(`${indent}${bold}${mark} ${depth}${step.subject}${tail}${bold}`)
+    out.push(`${head}${depth}${own}${tail}${end}`)
     for (const at of endsAt.get(line) ?? []) {
       const id = at.id
       if (id === undefined) continue
@@ -494,8 +512,11 @@ const renderChecklist = (m: Model, list: Checklist, ids: readonly string[]): str
       for (const a of mine.agents
         .filter(a => a.parentTask === id)
         .sort((x, y) => x.startedAt - y.startedAt)) {
-        const failed = a.status === 'failed' || a.status === 'stopped' ? ` (${a.status})` : ''
-        out.push(fit(`${indent}${AGENT_STEP[a.status]} ${AGENT_MARK} ${a.description}${failed}`, 60))
+        // How it ended is the only sign of a failure, so it is never cut.
+        const ended = a.status === 'failed' || a.status === 'stopped' ? ` (${a.status})` : ''
+        out.push(
+          fit(`${indent}${AGENT_STEP[a.status]} ${AGENT_MARK} ${a.description}`, 60 - ended.length) + ended,
+        )
       }
     }
   })

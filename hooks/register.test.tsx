@@ -385,6 +385,27 @@ test('the card gets in its row text what it drops: depth, bold kept, and how an 
   expect(sent[1]).not.toContain('›› ››')
 })
 
+test('the card keeps the writer’s inline bold, reads depth from › when flat, and never cuts how an agent ended', async ($, on) => {
+  const sent: string[] = []
+  engine(on, sent)
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  // Flat, as the card shows it: the › marks carry the depth.
+  await $.tool.call(card('Job\n\n✱ Write **the** tokenizer\n✓ › Numbers\n✱ › Strings'))
+  expect(sent[0]).toBe('Job · 1/2 · 50%\n\n✱ Write **the** tokenizer · 1/2 · 50%\n✓ › Numbers\n✱ › Strings')
+  await $.agent.spawn({ ...SPAWN, description: 'A helper with a description long enough to be cut on the card' })
+  await $.agent.report({
+    agentId: 'agent-1',
+    subagentType: 'general-purpose',
+    provider: PROVIDER,
+    status: 'failed',
+    text: 'x',
+  })
+  await $.tool.call(card(sent[0]!))
+  const agentLine = sent[1]!.split('\n').find(l => l.includes('⤷'))!
+  expect(agentLine.endsWith(' (failed)')).toBe(true)
+  expect(agentLine.length).toBeLessThanOrEqual(60)
+})
+
 test('a checklist update gets its summary and the agents under their steps', async ($, on) => {
   const sent: string[] = []
   engine(on, sent)
