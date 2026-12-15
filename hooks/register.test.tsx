@@ -878,7 +878,7 @@ const settle = async () => {
 const artifacts = (
   on: On,
   calls: McpCall[],
-  opts: { stored?: number; tools?: string[]; isPublic?: boolean } = {},
+  opts: { stored?: number; tools?: string[]; shared?: string } = {},
 ) => {
   let stored = opts.stored
   on('session.id', () => ({ value: 'sess/1' }))
@@ -892,7 +892,8 @@ const artifacts = (
     if (e.args.slug !== PAGE_ID) return text('Refused: not an artifact id', true)
     if (e.tool === 'db_get')
       return text(stored === undefined ? '{"exists":false}' : `{"exists":true,"version":${stored}}`)
-    if (opts.isPublic && e.args.shared_live !== 'public') return text("Refused: set shared_live to 'public'", true)
+    if (e.args.shared_live !== opts.shared)
+      return text(opts.shared === undefined ? 'Refused: shared_live given for a private page' : `Refused: set shared_live to '${opts.shared}'`, true)
     const op = (e.args.ops as { ifVersion?: number }[])[0]!
     if (op.ifVersion !== stored) return text('Refused: the document has changed', true)
     stored = (stored ?? 0) + 1
@@ -962,15 +963,15 @@ test("a document this session doesn't know the version of is read, then written 
   expect(writes(calls)[2]!.ifVersion).toBe(8)
 })
 
-test('a page shared publicly is written with shared_live', { options: { livePage: PAGE_ID } }, async ($, on) => {
+test('a shared page is written with the shared_live its refusal names', { options: { livePage: PAGE_ID } }, async ($, on) => {
   const calls: McpCall[] = []
   engine(on)
-  artifacts(on, calls, { isPublic: true })
+  artifacts(on, calls, { shared: 'org' })
   await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
   await $.tool.call(card('Job\n\n✱ One'))
   await $.tool.call(card('Job\n\n✓ One'))
   await settle()
-  expect(calls.map(c => c.args.shared_live)).toEqual([undefined, 'public', 'public'])
+  expect(calls.map(c => c.args.shared_live)).toEqual([undefined, 'org', 'org'])
   expect(writes(calls).map(w => w.ifVersion)).toEqual([undefined, undefined, 1])
 })
 

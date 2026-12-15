@@ -705,6 +705,8 @@ const pickPageServer = (names: Iterable<string>): string | undefined =>
   [...names].flatMap(n => /^mcp__((?:claude[_-]ai[_-])?claude[_-]artifacts)__db_write$/i.exec(n)?.slice(1, 2) ?? [])[0]
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+// The read mode a db_write refusal asks shared_live to name.
+const SHARED_MODE = /shared_live\W+(?:to\s+)?\W*(users|org|public)\b/i
 const SLUG_FIELD = /"slug"\s*:\s*"([0-9a-f-]{36})"/i
 
 // A version number out of a db_write or db_get answer.
@@ -923,8 +925,8 @@ export const register: Register = (on, options) => {
   const livePageOption = typeof options.livePage === 'string' ? options.livePage : ''
   // The live page's writes, in order; its id once looked up; whether it is public.
   let pageWork: Promise<void> = Promise.resolve()
-  let pageId: { link: string; slug: string } | undefined
-  let sharedLive = false
+  // sharedLive: the page's read mode, as a refusal named it; db_write must echo it.
+  let pageId: { link: string; slug: string; sharedLive?: string } | undefined
 
   on('session.start', async ($, e, next) => {
     await $.command.register({
@@ -1066,18 +1068,21 @@ export const register: Register = (on, options) => {
               pageId = { link, slug }
             }
           }
-          const { slug } = pageId
+          const page = pageId
+          const { slug } = page
           const path = pageDocPath(await $.session.id())
           const write = (ifVersion: number | undefined) =>
             $.mcp.call(server, 'db_write', {
               slug,
               ops: [{ op: 'set', path, data, ...(ifVersion === undefined ? {} : { ifVersion }) }],
-              ...(sharedLive ? { shared_live: 'public' } : {}),
+              ...(page.sharedLive === undefined ? {} : { shared_live: page.sharedLive }),
             })
           let wrote = await write((await read($, pageVersion))[path])
-          // A page shared publicly takes writes only when they say so.
-          if (wrote.isError && !sharedLive && /shared_live/.test(textOf(wrote))) {
-            sharedLive = true
+          // A shared page takes writes only when they name how it is shared, as
+          // the refusal says; one that names no mode drops what was sent, since
+          // the page may have been unshared.
+          if (wrote.isError && /shared_live/.test(textOf(wrote))) {
+            page.sharedLive = SHARED_MODE.exec(textOf(wrote))?.[1]
             wrote = await write((await read($, pageVersion))[path])
           }
           // A version this session doesn't know (a reload, or a first write over
