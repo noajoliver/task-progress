@@ -28,6 +28,13 @@ const pageVersion = atom(
   {} as Record<string, number>,
 )
 
+// Each session's project, as its wakes named it: kept here and not in the
+// hooks' closure, since a reload sends no wake again.
+const projectOf = atom(
+  { plugin: 'task-progress', key: 'project' } as const,
+  {} as Record<string, { id: string; name?: string }>,
+)
+
 const NUDGE = `# Task progress pane
 
 This session shows a live tree of progress bars built from the task list, so keep the list true to the work:
@@ -633,8 +640,14 @@ type PageRow = {
   note?: string
 }
 
+// The project a thread works for, as its wake names it: the id always, the
+// name when a wake carries one.
+type Project = { id: string; name?: string }
+
 type PageDoc = {
   title: string
+  // Absent outside a project thread, and on documents from before 0.3.8.
+  project?: Project
   updatedAt: string
   pct: number
   done: number
@@ -657,7 +670,13 @@ const AGENT_STATE: Record<AgentNode['status'], PageRow['state']> = {
 
 // The list as the page shows it: every step at its own depth, with the agents
 // spawned for it after its block, as on the card.
-const pageDoc = (m: Model, list: Checklist, ids: readonly string[], now: number): PageDoc => {
+const pageDoc = (
+  m: Model,
+  list: Checklist,
+  ids: readonly string[],
+  now: number,
+  project?: Project,
+): PageDoc => {
   const mine = subtree(m, ids)
   const { count, doneCount, closed } = leafCounts(list)
   // The page shows "n of m steps done" beside the percentage, so the two agree.
@@ -684,6 +703,7 @@ const pageDoc = (m: Model, list: Checklist, ids: readonly string[], now: number)
   }
   return {
     title: list.header !== '' ? list.header : (list.steps[0]?.subject ?? 'Progress'),
+    ...(project === undefined ? {} : { project: { ...project } }),
     updatedAt: new Date(now).toISOString(),
     pct,
     done: doneCount,
@@ -730,8 +750,36 @@ const textOf = (r: { content?: readonly { text?: string }[] }): string =>
 // (db_write must echo it), kept across one session's writes.
 type PageCache = { page?: { link: string; slug: string; sharedLive?: string } }
 
-// A project thread's wake names its project: <project id="chan_…" type="project">.
-const PROJECT_TAG = /<project\s+id="(chan_[A-Za-z0-9]+)"/
+// A project thread's wake names its project: <project id="chan_…" name="…"
+// type="project">, the name on some wakes only.
+const PROJECT_TAG = /<project\s+id="(chan_[A-Za-z0-9]+)"([^>]*)>/
+const NAME_ATTR = /\sname="([^"]*)"/
+
+// An attribute's text with the entities a wake writes turned back into characters.
+const unescapeAttr = (s: string): string =>
+  s.replace(/&(?:#(\d+)|#x([0-9a-f]+)|(amp|lt|gt|quot|apos));/gi, (whole, dec, hex, named) => {
+    if (named !== undefined)
+      return ({ amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" } as Record<string, string>)[named.toLowerCase()]!
+    const code = dec !== undefined ? Number(dec) : parseInt(hex, 16)
+    return code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : whole
+  })
+
+// The project a wake names, if any; its name cut to a tag's length.
+const projectIn = (text: string): Project | undefined => {
+  const at = PROJECT_TAG.exec(text)
+  if (at === null) return undefined
+  const name = unescapeAttr(NAME_ATTR.exec(at[2] ?? '')?.[1] ?? '').trim().slice(0, 80)
+  return name === '' ? { id: at[1]! } : { id: at[1]!, name }
+}
+
+// What a thread knows of its project after one more wake: the first project
+// named stays; a later wake for the same project may add its name.
+const learnProject = (known: Project | undefined, text: string): Project | undefined => {
+  const seen = projectIn(text)
+  if (seen === undefined) return known
+  if (known === undefined) return seen
+  return known.name === undefined && seen.id === known.id && seen.name !== undefined ? seen : known
+}
 
 // The page for this thread's project. The setting holds entries split by
 // commas, semicolons or line breaks, `chan_…=<link>` for one project; a thread
@@ -1015,15 +1063,19 @@ export const register: Register = (on, options) => {
   // The live page's writes, in order; its id once looked up; whether it is public.
   let pageWork: Promise<string> = Promise.resolve('off')
   const pageCache: PageCache = {}
-  // The project this thread belongs to, from its first wake.
-  let project: string | undefined
   // How the last page write went, as said on a call result.
   let reportedOutcome = ''
 
 
   // A project thread learns its project from the first wake that names one.
   on('prompt.submit', async ($, e, next) => {
-    if (project === undefined) project = PROJECT_TAG.exec(e.text)?.[1]
+    if (PROJECT_TAG.test(e.text)) {
+      const session = await $.session.id()
+      await update($, projectOf, v => {
+        const learned = learnProject(v[session], e.text)
+        return learned === v[session] || learned === undefined ? v : { ...v, [session]: learned }
+      })
+    }
     return next(e)
   }).catch(($, e, next) => next(e))
 
@@ -1152,9 +1204,13 @@ export const register: Register = (on, options) => {
     // A start_new with no steps yet empties the page's card too.
     let pageNote: string | undefined
     if (loop === MAIN && (list.steps.length > 0 || startNew)) {
+      const project = await $.session
+        .id()
+        .then(async session => (await read($, projectOf))[session])
+        .catch(() => undefined)
       const work = (pageWork = pageWork.then(
         () =>
-          writePage($, pageDoc(applied.m, list, applied.ids, now), livePageOption, project, pageCache).catch(
+          writePage($, pageDoc(applied.m, list, applied.ids, now, project), livePageOption, project?.id, pageCache).catch(
             (err: unknown) => `failed: ${err instanceof Error ? err.message : String(err)}`,
           ),
         () => 'failed',

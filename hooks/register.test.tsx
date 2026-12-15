@@ -100,8 +100,8 @@ const engine = (on: On, sent: string[] = [], calls: Record<string, unknown>[] = 
 }
 
 // A project thread's wake, as its first prompt carries it.
-const wake = (project: string) =>
-  `<wake reason="mention"><project id="${project}" type="project"><thread ts="cmsg_1"><message>go</message></thread></project></wake>`
+const wake = (project: string, name?: string) =>
+  `<wake reason="mention"><project id="${project}"${name === undefined ? '' : ` name="${name}"`} type="project"><thread ts="cmsg_1"><message>go</message></thread></project></wake>`
 
 const plan = async ($: Engine) => {
   await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
@@ -1144,4 +1144,35 @@ test('a thread whose project is not known yet writes nowhere when the setting na
   await $.tool.call(card('Job\n\n✱ One'))
   await settle()
   expect(calls).toEqual([])
+})
+
+test('each page document names its project, the name learned from a later wake', { options: { livePage: PER_PROJECT } }, async ($, on) => {
+  const calls: McpCall[] = []
+  engine(on)
+  artifacts(on, calls)
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await $.prompt.submit({ text: wake('chan_A1'), wait: true, origin: { kind: 'projects-relay' } })
+  await $.tool.call(card('Job\n\n✱ One'))
+  // Another project's name never lands on this thread's project.
+  await $.prompt.submit({ text: wake('chan_Other', 'Elsewhere'), wait: true, origin: { kind: 'projects-relay' } })
+  await $.tool.call(card('Job\n\n✱ One\n○ Two'))
+  await $.prompt.submit({ text: wake('chan_A1', 'Forms &amp; &#39;Things&#39;'), wait: true, origin: { kind: 'projects-relay' } })
+  await $.tool.call(card('Job\n\n✓ One\n✱ Two'))
+  await settle()
+  expect(writes(calls).map(w => (w.data as { project?: unknown }).project)).toEqual([
+    { id: 'chan_A1' },
+    { id: 'chan_A1' },
+    { id: 'chan_A1', name: "Forms & 'Things'" },
+  ])
+})
+
+test('a thread outside any project writes its page document with no project', { options: { livePage: PAGE_ID } }, async ($, on) => {
+  const calls: McpCall[] = []
+  engine(on)
+  artifacts(on, calls)
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await $.tool.call(card('Job\n\n✱ One'))
+  await settle()
+  expect(writes(calls)).toHaveLength(1)
+  expect(writes(calls)[0]!.data).not.toHaveProperty('project')
 })

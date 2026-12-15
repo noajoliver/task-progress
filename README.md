@@ -37,19 +37,21 @@ Turn it off with the `checklist` option.
 
 ## Live page in the project chat
 
-A project's chat can't show a thread's checklist card, but it can show a link to a page that keeps itself up to date. `page/index.html` is that page: one card per thread, each with its bar, its nested steps and its agents, redrawn as each thread updates its checklist, with no turn of the project's coordinator spent on it.
+A project's chat can't show a thread's checklist card, but it can show a link to a page that keeps itself up to date. `page/index.html` is that page, redrawn as each thread updates its checklist, with no turn of a project's coordinator spent on it. One page can hold every project: each thread's document names its project, and the page has a view for each.
 
-1. Publish `page/index.html` as an artifact of your own for each project, and give it a database (`db` capability, read `view`, write `admin`). Asking Claude in a thread to publish it does both.
-2. Set the mod's `livePage` option to one entry per project, `<project id>=<page link>`, split by commas, semicolons or line breaks. A project's id is the `chan_…` in its threads' messages; ask Claude in a thread of that project for it. A thread in a project no entry names writes nowhere. A setting of one bare link with no project entries is the page for every thread, whatever its project; beside project entries a bare link is ignored. `TASK_PROGRESS_PAGE` in the threads' environment takes the same value.
-3. Post each page's link once in its project's chat, or pin it.
+1. Publish `page/index.html` as an artifact of your own, and give it a database (`db` capability, read `view`, write `admin`). Asking Claude in a thread to publish it does both.
+2. Set the mod's `livePage` option to that page's link (or its id). Every thread writes there, whatever its project. `TASK_PROGRESS_PAGE` in the threads' environment takes the same value.
+3. Pin each project's view in its project's chat: the page's link with `#p-` and the project's id after `chan_` added, such as `<link>#p-01AbC…`. A project's id is the `chan_…` in its threads' messages; ask Claude in a thread of that project for it.
+
+You can also keep a page per project: set `livePage` to one entry per project, `<project id>=<page link>`, split by commas, semicolons or line breaks. A thread in a project no entry names then writes nowhere, and beside project entries a bare link is ignored.
 
 Where the plugin comes from claude.ai (synced to project threads in the cloud and in the Claude desktop app), its options may not be settable. Set `TASK_PROGRESS_PAGE` instead, with the same value: as an environment variable of the project's cloud environment for cloud threads, and as a user environment variable on a computer for its threads there (restart the app after setting it).
 
 From then on, each checklist update the main conversation sends is also written to the page's document for that session (`progress/<session id>`), through the artifacts server's `db_write`, with no prompt. Only the artifacts server gets the steps, never another server's `db_write`. A link is turned into the page's id once per session with `get_artifact`; the id itself works too. The page is written only after the checklist call succeeds, one write after another; the call waits at most 5 seconds for it, so a slow server never holds the turn for long, and if a page write fails, the next update writes the page again. A failed write is added to that checklist call's result (`task-progress live page: failed: ...`), once for each new reason. A page you shared is written with the `shared_live` mode the artifacts server's refusal names. The server is known by its name (`claude-artifacts`), so a server of your own under that name would get the steps too. A thread learns its project from the first message that names one, and keeps it for the session.
 
-The page shows every thread still going (the 12 updated last), then the one that finished last. A thread that stopped short of done with no update for 30 minutes is greyed out. A finished or greyed-out card has a Clear button, which deletes that thread's document (the page's owner and editors can clear); after a clear, the next most recent finished thread takes its place. Documents nobody clears stay stored.
+The page's link with no `#` opens the dashboard: every project, newest update first, each with a line and a bar for each thread still going and for the one that finished last, under one figure for all the threads going. A project's name opens its view. A project's view (`#p-…`) shows only that project: its threads still going (the 12 updated last), each as a card with its bar, its nested steps and its agents, then the one that finished last. `#no-project` shows the threads that name no project: threads outside a project, and threads on builds before 0.3.8. A thread that stopped short of done with no update for 30 minutes is greyed out. A finished or greyed-out card has a Clear button, which deletes that thread's document (the page's owner and editors can clear); after a clear, the next most recent finished thread takes its place. Documents nobody clears stay stored.
 
-A setting of one bare link sends every project's threads to that page. The page is private to you unless you share it; before you share such a page, check that no other project's threads write to it.
+A thread learns its project from the first message that names one, and keeps it for the session; the project's name comes from the first message that carries it. A view only chooses what the page shows: anyone who can open the page can open every project's view and the dashboard. The page is private to you unless you share it; before you share it, check that you mean every project on it to be seen.
 
 ## Commands
 
@@ -69,7 +71,7 @@ Set in the plugin's config menu or under `pluginConfigs.task-progress` in settin
 | `activity` | true | show the latest tool call under the thread and each running agent |
 | `checklist` | true | in a project thread, add the summary and the subagents to each checklist update |
 | `subtaskProgress` | true | in a project thread, give each open step with sub-steps or subagents their count and percentage |
-| `livePage` | (empty) | your live progress pages, `<project id>=<link>` per project (or one bare link for every thread); each checklist update is also written there (see Live page). `TASK_PROGRESS_PAGE` sets it too |
+| `livePage` | (empty) | your live progress page, one link for every project (or `<project id>=<link>` per project); each checklist update is also written there, with the thread's project (see Live page). `TASK_PROGRESS_PAGE` sets it too |
 
 ## Install
 

@@ -58,6 +58,7 @@ declare module 'claude-code' {
       confirmClear: boolean
       checklist: Shaped<Record<string, ChecklistState>>
       pageVersion: Record<string, number>
+      project: Record<string, { id: string; name?: string }>
     }
   }
 }
