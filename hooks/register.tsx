@@ -734,17 +734,14 @@ type PageCache = { page?: { link: string; slug: string; sharedLive?: string } }
 const PROJECT_TAG = /<project\s+id="(chan_[A-Za-z0-9]+)"/
 
 // The page for this thread's project. The setting holds entries split by
-// commas, semicolons or line breaks: `chan_…=<link>` for one project, and a
-// bare link for every thread no entry names. With no match there is no page.
+// commas, semicolons or line breaks, `chan_…=<link>` for one project; a thread
+// no entry names has no page. A setting of one bare link, with no entries, is
+// the page for every thread, as before projects had their own.
 const pageFor = (setting: string, project: string | undefined): string => {
-  let fallback = ''
-  for (const entry of setting.split(/[\s,;]+/)) {
-    const at = /^(chan_[A-Za-z0-9]+)=(.+)$/.exec(entry)
-    if (at === null) {
-      if (entry !== '' && fallback === '') fallback = entry
-    } else if (at[1] === project) return at[2]!
-  }
-  return fallback
+  const entries = setting.split(/[\s,;]+/).filter(x => x !== '')
+  const named = entries.map(x => /^(chan_[A-Za-z0-9]+)=(.+)$/.exec(x))
+  if (named.every(at => at === null)) return entries.length === 1 ? entries[0]! : ''
+  return named.find(at => at !== null && at[1] === project)?.[2] ?? ''
 }
 
 // Writes one update to the live page; answers how it went, in a few words.

@@ -1113,7 +1113,7 @@ test('another project looks up its own page', { options: { livePage: PER_PROJECT
   expect(calls[0]?.args.slug).toBe('other-link')
 })
 
-test('a thread no entry names writes nowhere, or to the bare link when there is one', { options: { livePage: PER_PROJECT } }, async ($, on) => {
+test('a thread no entry names writes nowhere', { options: { livePage: PER_PROJECT } }, async ($, on) => {
   const calls: McpCall[] = []
   engine(on)
   artifacts(on, calls)
@@ -1125,7 +1125,7 @@ test('a thread no entry names writes nowhere, or to the bare link when there is 
   expect(first.context ?? []).toEqual([])
 })
 
-test('the bare link is the page for every project no entry names', { options: { livePage: `chan_Other=other-link, ${PAGE_ID}` } }, async ($, on) => {
+test('beside project entries a bare link is ignored, so no other project reaches a page', { options: { livePage: `chan_Other=other-link, ${PAGE_ID}` } }, async ($, on) => {
   const calls: McpCall[] = []
   engine(on)
   artifacts(on, calls)
@@ -1133,5 +1133,15 @@ test('the bare link is the page for every project no entry names', { options: { 
   await $.prompt.submit({ text: wake('chan_Elsewhere'), wait: true, origin: { kind: 'projects-relay' } })
   await $.tool.call(card('Job\n\n✱ One'))
   await settle()
-  expect(calls.map(c => c.args.slug)).toEqual([PAGE_ID])
+  expect(calls).toEqual([])
+})
+
+test('a thread whose project is not known yet writes nowhere when the setting names projects', { options: { livePage: PER_PROJECT } }, async ($, on) => {
+  const calls: McpCall[] = []
+  engine(on)
+  artifacts(on, calls)
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await $.tool.call(card('Job\n\n✱ One'))
+  await settle()
+  expect(calls).toEqual([])
 })
