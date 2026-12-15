@@ -6,6 +6,7 @@
     "name": "noajoliver",
     "url": "https://github.com/noajoliver"
   },
+  "license": "MIT",
   "types": "./types/index.d.ts",
   "userConfig": {
     "autoOpen": {

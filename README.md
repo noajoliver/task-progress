@@ -6,23 +6,24 @@ A pane of nested progress bars for a Claude Code session: the whole thread at th
 
 - **Thread**: one bar for everything the session has planned, with a percentage and `done/total`.
 - **Tasks**: a task that has children is a bar; a leaf is a line with `○` (pending), a spinner (in progress) or `✓` (done).
-- **Subagents**: `⤷ description`, a bar while running with tasks of its own, a spinner while running without, `✓` once reported, `✗` when it failed or was stopped. Under a running agent, its latest tool call and call count.
+- **Subagents**: `⤷ description`, a bar while running with tasks of its own, a spinner while running without, `✓` once reported, `✗` when it failed or was stopped. Under a running agent, its latest tool call and call count. An agent is not counted as a task; one without tasks weighs as one step, which is finished once the agent ends, however it ended.
 - **Band**: while the pane is not on screen, one line above the prompt: `Progress ▰▰▰▱▱ 60% · 3/5 tasks · 1 agent running`.
 
-Buttons at the bottom hide finished rows (`h`) or clear the tree (`c`).
+Buttons at the bottom hide finished rows (`h`) or clear the tree (`c`, pressed twice).
 
 ## How the tree is built
 
 - Every `TaskCreate` and `TaskUpdate` call in the session, the main conversation's and each subagent's, is observed as it runs. `TodoWrite` lists are mirrored too.
 - A task nests under another when it was created with `metadata.parent` (also read: `parentId`, `parentTaskId`) naming that task's id. `metadata.weight` makes a task count for more or less than its siblings; 1 is the default.
-- A subagent nests under the task that was in progress in the loop that spawned it. Its tasks nest under the agent.
+- A subagent nests under the task its spawning loop set to in progress most recently (a TodoWrite step counts too). Its tasks nest under the agent.
+- If tasks name each other as parent in a loop, the loop is cut at its oldest task, which then shows at the top level.
 - Progress is weighted: a leaf counts its weight when completed; a parent is as far along as its children, scaled to its own weight; a completed parent closes everything beneath it. Agents are transparent: as far as their tasks are.
 
 A short system-prompt section asks Claude to plan multi-step work with the task list, to set `metadata.parent` when it breaks a task down, and to mark a task in progress before spawning subagents for it. Turn it off with the `nudge` option.
 
 ## Commands
 
-- `/task-progress` opens the pane.
+- `/task-progress` (or `/task-progress open`) opens the pane.
 - `/task-progress close` closes it.
 - `/task-progress clear` forgets the tree.
 
@@ -62,3 +63,11 @@ The pane draws on the terminal, the desktop app, VS Code and the mobile apps; th
 - The bar can move backwards: new tasks added mid-work grow the total.
 - Tasks created before the plugin loaded appear as `Task <id>` once they are updated.
 - Progress follows the task list, so a session where Claude never uses it shows only subagents and tool activity.
+
+## Development
+
+Run `claude plugin test .` and `claude plugin validate .` from the repository. `tsconfig.json` extends `.claude-plugin/types/tsconfig.json`, which Claude Code writes the first time it loads the mod (from your mods folder or with `--plugin-dir`); it is not committed.
+
+## License
+
+MIT. See [LICENSE](LICENSE).

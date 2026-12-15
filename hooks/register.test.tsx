@@ -47,7 +47,8 @@ const barText = async (ui: Pick<Mounted, 'find' | 'findAll'>, label: RegExp) => 
 // The engine beneath the plugin: each hook here answers for it.
 const engine = (on: On) => {
   let n = 0
-  on('clock.now', () => ({ value: 1_700_000_000_000 }))
+  let t = 1_700_000_000_000
+  on('clock.now', () => ({ value: t++ }))
   on('command.register', () => ({ value: { command: 'task-progress' } }))
   on('ui.open', () => ({ value: { isPlaced: true } }))
   on('ui.close', () => ({ value: undefined }))
@@ -201,6 +202,133 @@ test('a value an earlier version stored is declined', async ($, on) => {
   on('state.get', () => ({ value: { value: { tasks: [{ id: 'x' }] }, version: 1 } }))
 
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await ui.find({ type: 'Text', text: /No tasks yet/ })).toBeDefined()
+  await ui.unmount()
+})
+
+const SPAWN = {
+  tool_use_id: 'toolu_2',
+  prompt: 'p',
+  description: 'Helper',
+  subagentType: 'general-purpose',
+  provider: PROVIDER,
+  parentModel: 'm',
+  background: false,
+  fork: false,
+} as const
+
+test('an agent that failed without tasks does not hold the thread short of 100%', async ($, on) => {
+  engine(on)
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await $.agent.spawn(SPAWN)
+  await $.agent.report({
+    agentId: 'agent-1',
+    subagentType: 'general-purpose',
+    provider: PROVIDER,
+    status: 'failed',
+    text: 'oops',
+  })
+  await $.tool.call({ tool: 'TaskCreate', subject: 'Only step', description: 'd' })
+  await $.tool.call({ tool: 'TaskUpdate', taskId: '1', status: 'completed' })
+
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  // The agent is not a task: the count is of tasks alone.
+  expect(await barText(ui, /^\s*Thread/)).toBe('Thread 100% · 1/1')
+  expect((await ui.find({ type: 'Text', text: /Helper/ }))?.text).toMatch(/✗ Helper \(failed\)/)
+  await ui.unmount()
+})
+
+test('an agent nests under the task set in progress last', async ($, on) => {
+  engine(on)
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await $.tool.call({ tool: 'TaskCreate', subject: 'First', description: 'd' })
+  await $.tool.call({ tool: 'TaskCreate', subject: 'Second', description: 'd' })
+  await $.tool.call({ tool: 'TaskUpdate', taskId: '2', status: 'in_progress' })
+  await $.tool.call({ tool: 'TaskUpdate', taskId: '1', status: 'in_progress' })
+  await $.agent.spawn(SPAWN)
+
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  // First holds the agent now, so it is a bar with a figure.
+  expect(await barText(ui, /First/)).toBe('First 0%')
+  await ui.unmount()
+})
+
+test('tasks that name each other as parent still show', async ($, on) => {
+  engine(on)
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await $.tool.call({ tool: 'TaskCreate', subject: 'Alpha', description: 'd' })
+  await $.tool.call({
+    tool: 'TaskCreate',
+    subject: 'Beta',
+    description: 'd',
+    metadata: { parent: '1' },
+  })
+  await $.tool.call({ tool: 'TaskUpdate', taskId: '1', metadata: { parent: '2' } })
+
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  // The loop is cut at the older task: Alpha stands as the root, Beta beneath it.
+  expect(await barText(ui, /Alpha/)).toBe('Alpha 0/1')
+  expect((await ui.find({ type: 'Text', text: /Beta/ }))?.text).toMatch(/○ Beta/)
+  await ui.unmount()
+})
+
+test('an agent first seen at its report stops spinning', async ($, on) => {
+  engine(on)
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await $.tool.call({
+    tool: 'TaskCreate',
+    subject: 'Early work',
+    description: 'd',
+    agentId: 'ghost-123456789',
+  })
+  await $.agent.report({
+    agentId: 'ghost-123456789',
+    subagentType: 'Explore',
+    provider: PROVIDER,
+    status: 'completed',
+    text: 'done',
+  })
+
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect((await ui.find({ type: 'Text', text: /agent ghost-12/ }))?.text).toMatch(/✓ agent ghost-12/)
+  expect(await ui.find({ type: 'Text', text: /agent running/ })).toBeUndefined()
+  await ui.unmount()
+})
+
+test('an agent spawned during a TodoWrite step nests under it', async ($, on) => {
+  engine(on)
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await $.tool.call({
+    tool: 'TodoWrite',
+    todos: [
+      { content: 'Write docs', status: 'in_progress', activeForm: 'Writing docs' },
+      { content: 'Publish', status: 'pending', activeForm: 'Publishing' },
+    ],
+  })
+  await $.agent.spawn(SPAWN)
+  // Rewriting the list keeps the step, and the agent under it.
+  await $.tool.call({
+    tool: 'TodoWrite',
+    todos: [
+      { content: 'Write docs', status: 'in_progress', activeForm: 'Writing docs' },
+      { content: 'Review', status: 'pending', activeForm: 'Reviewing' },
+      { content: 'Publish', status: 'pending', activeForm: 'Publishing' },
+    ],
+  })
+
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await barText(ui, /Writing docs/)).toBe('Writing docs 0%')
+  await ui.unmount()
+})
+
+test('Clear asks once more before it forgets the tree', async ($, on) => {
+  engine(on)
+  await plan($)
+
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  await ui.press({ key: 'clear' })
+  expect(await ui.find({ type: 'Text', text: /No tasks yet/ })).toBeUndefined()
+  await ui.press({ key: 'clear' })
   expect(await ui.find({ type: 'Text', text: /No tasks yet/ })).toBeDefined()
   await ui.unmount()
 })

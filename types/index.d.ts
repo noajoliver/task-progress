@@ -13,6 +13,8 @@ export type TaskNode = {
   /** Relative size among its siblings, from metadata.weight; 1 when absent. */
   weight?: number
   createdAt: number
+  /** When it was last set to in_progress: the newest is the loop's current task. */
+  startedAt?: number
   completedAt?: number
 }
 
@@ -42,6 +44,6 @@ export type Model = {
 
 declare module 'claude-code' {
   interface PluginState {
-    'task-progress': { model: Shaped<Model>; hideDone: boolean }
+    'task-progress': { model: Shaped<Model>; hideDone: boolean; confirmClear: boolean }
   }
 }

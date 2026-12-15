@@ -14,6 +14,8 @@ const model = atom({ plugin: 'task-progress', key: 'model' } as const, EMPTY, {
   shape: 'model-1',
 })
 const hideDone = atom({ plugin: 'task-progress', key: 'hideDone' } as const, false)
+// The Clear button asks once more before it forgets the tree.
+const confirmClear = atom({ plugin: 'task-progress', key: 'confirmClear' } as const, false)
 
 const NUDGE = `# Task progress pane
 
@@ -106,33 +108,45 @@ const applyUpdate = (m: Model, id: string, loop: string, change: Change, now: nu
     status,
     parentTask: clearsParent(change.meta) ? undefined : (parent ?? before.parentTask),
     weight: weightOf(change.meta) ?? before.weight,
+    startedAt:
+      status === 'in_progress' && before.status !== 'in_progress' ? now : before.startedAt,
     completedAt:
       status === 'completed' ? (before.status === 'completed' ? before.completedAt : now) : undefined,
   }
   return upsertTask(m, after)
 }
 
-// TodoWrite replaces a loop's whole list: mirror it under ids of our own.
+// TodoWrite replaces a loop's whole list: mirror it under ids of our own. A todo
+// keeps its id while its text stays the same, so whatever nests under it stays put.
 const applyTodos = (m: Model, loop: string, todos: unknown, now: number): Model => {
   if (!Array.isArray(todos)) return m
   const prefix = `todo:${loop}:`
   const old = m.tasks.filter(t => t.id.startsWith(prefix))
+  const taken = new Set<string>()
+  let next = old.reduce((n, t) => {
+    const k = Number(t.id.slice(prefix.length))
+    return Number.isInteger(k) && k >= n ? k + 1 : n
+  }, 0)
   const fresh: TaskNode[] = []
-  todos.forEach((todo, i) => {
-    if (!isRecord(todo) || typeof todo.content !== 'string') return
+  for (const todo of todos) {
+    if (!isRecord(todo) || typeof todo.content !== 'string') continue
     const status: TaskStatus =
       todo.status === 'completed' || todo.status === 'in_progress' ? todo.status : 'pending'
-    const was = old.find(t => t.subject === todo.content)
+    const was = old.find(t => t.subject === todo.content && !taken.has(t.id))
+    const id = was?.id ?? `${prefix}${next++}`
+    taken.add(id)
     fresh.push({
-      id: `${prefix}${i}`,
+      id,
       subject: todo.content,
       activeForm: typeof todo.activeForm === 'string' ? todo.activeForm : undefined,
       status,
       agentId: loop === MAIN ? undefined : loop,
       createdAt: was?.createdAt ?? now,
+      startedAt:
+        status === 'in_progress' && was?.status !== 'in_progress' ? now : was?.startedAt,
       completedAt: status === 'completed' ? (was?.completedAt ?? now) : undefined,
     })
-  })
+  }
   return { ...m, tasks: [...m.tasks.filter(t => !t.id.startsWith(prefix)), ...fresh] }
 }
 
@@ -142,12 +156,16 @@ const bump = (was: Activity | undefined, tool: string, at: number): Activity => 
   at,
 })
 
-// The task a loop is working on: the last one it set to in_progress.
+// The task a loop is working on: the last one it set to in_progress. On a tie the
+// later one in the list wins.
 const currentTaskOf = (m: Model, loop: string): string | undefined => {
-  const mine = m.tasks.filter(
-    t => (t.agentId ?? MAIN) === loop && t.status === 'in_progress' && !t.id.startsWith('todo:'),
-  )
-  return mine.at(-1)?.id
+  let best: TaskNode | undefined
+  for (const t of m.tasks) {
+    if ((t.agentId ?? MAIN) !== loop || t.status !== 'in_progress') continue
+    if (best === undefined || (t.startedAt ?? t.createdAt) >= (best.startedAt ?? best.createdAt))
+      best = t
+  }
+  return best?.id
 }
 
 // ---- the tree and its measure ----------------------------------------------
@@ -168,7 +186,6 @@ const plus = (a: Measure, b: Measure): Measure => ({
 const byTime = (a: Node, b: Node) => a.at - b.at
 
 const buildTree = (m: Model): Node[] => {
-  const taskIds = new Set(m.tasks.map(t => t.id))
   const known = new Set(m.agents.map(a => a.id))
   // An agent whose spawn the mod never saw (it loaded mid-session) still gets a node.
   const ghosts: AgentNode[] = []
@@ -184,43 +201,67 @@ const buildTree = (m: Model): Node[] => {
     }
   }
   const agents = [...m.agents, ...ghosts]
-  const agentIds = new Set(agents.map(a => a.id))
-  const hasParent = (t: TaskNode) =>
-    t.parentTask !== undefined && t.parentTask !== t.id && taskIds.has(t.parentTask)
-  const agentHasTask = (a: AgentNode) => a.parentTask !== undefined && taskIds.has(a.parentTask)
-  const agentHasAgent = (a: AgentNode) =>
-    a.parentAgentId !== undefined && agentIds.has(a.parentAgentId)
 
-  const visiting = new Set<string>()
-  const taskNode = (t: TaskNode): Node => {
-    const key = `t:${t.id}`
-    if (visiting.has(key)) return { kind: 'task', task: t, children: [], at: t.createdAt }
-    visiting.add(key)
-    const children = [
-      ...m.tasks.filter(c => c.id !== t.id && c.parentTask === t.id).map(taskNode),
-      ...agents.filter(a => a.parentTask === t.id).map(agentNode),
-    ].sort(byTime)
-    visiting.delete(key)
-    return { kind: 'task', task: t, children, at: t.createdAt }
+  // Every node, by key, in the order the model holds them.
+  const nodes = new Map<string, Node>()
+  for (const t of m.tasks)
+    if (!nodes.has(`t:${t.id}`))
+      nodes.set(`t:${t.id}`, { kind: 'task', task: t, children: [], at: t.createdAt })
+  for (const a of agents)
+    if (!nodes.has(`a:${a.id}`))
+      nodes.set(`a:${a.id}`, { kind: 'agent', agent: a, children: [], at: a.startedAt })
+
+  // Where each node hangs: a task under its parent task, else under the agent that
+  // made it; an agent under the task it was spawned for, else under its spawner.
+  const parentKey = (key: string, n: Node): string | undefined => {
+    const has = (k: string) => k !== key && nodes.has(k)
+    if (n.kind === 'task') {
+      const t = n.task
+      if (t.parentTask !== undefined && has(`t:${t.parentTask}`)) return `t:${t.parentTask}`
+      if (t.agentId !== undefined && has(`a:${t.agentId}`)) return `a:${t.agentId}`
+      return undefined
+    }
+    const a = n.agent
+    if (a.parentTask !== undefined && has(`t:${a.parentTask}`)) return `t:${a.parentTask}`
+    if (a.parentAgentId !== undefined && has(`a:${a.parentAgentId}`)) return `a:${a.parentAgentId}`
+    return undefined
   }
-  const agentNode = (a: AgentNode): Node => {
-    const key = `a:${a.id}`
-    if (visiting.has(key)) return { kind: 'agent', agent: a, children: [], at: a.startedAt }
-    visiting.add(key)
-    const children = [
-      ...m.tasks.filter(t => t.agentId === a.id && !hasParent(t)).map(taskNode),
-      ...agents
-        .filter(b => b.id !== a.id && b.parentAgentId === a.id && !agentHasTask(b))
-        .map(agentNode),
-    ].sort(byTime)
-    visiting.delete(key)
-    return { kind: 'agent', agent: a, children, at: a.startedAt }
+  const parent = new Map<string, string | undefined>()
+  for (const [key, n] of nodes) parent.set(key, parentKey(key, n))
+
+  // A loop of parents (A under B under A) would hide all of its members: cut each
+  // loop at its earliest node, which then stands as a root.
+  const order = [...nodes.keys()]
+  const settled = new Set<string>()
+  for (const start of order) {
+    const path: string[] = []
+    const onPath = new Set<string>()
+    let key: string | undefined = start
+    while (key !== undefined && !settled.has(key) && !onPath.has(key)) {
+      path.push(key)
+      onPath.add(key)
+      key = parent.get(key)
+    }
+    if (key !== undefined && onPath.has(key)) {
+      const loop = path.slice(path.indexOf(key))
+      const first = loop.reduce((best, k) => {
+        const a = nodes.get(k)!.at
+        const b = nodes.get(best)!.at
+        return a < b || (a === b && order.indexOf(k) < order.indexOf(best)) ? k : best
+      })
+      parent.set(first, undefined)
+    }
+    for (const k of path) settled.add(k)
   }
 
-  return [
-    ...m.tasks.filter(t => t.agentId === undefined && !hasParent(t)).map(taskNode),
-    ...agents.filter(a => !agentHasTask(a) && !agentHasAgent(a)).map(agentNode),
-  ].sort(byTime)
+  const roots: Node[] = []
+  for (const [key, n] of nodes) {
+    const p = parent.get(key)
+    if (p === undefined) roots.push(n)
+    else nodes.get(p)!.children.push(n)
+  }
+  for (const n of nodes.values()) n.children.sort(byTime)
+  return roots.sort(byTime)
 }
 
 const measure = (n: Node): Measure => {
@@ -238,9 +279,11 @@ const measure = (n: Node): Measure => {
     const share = below.total > 0 ? below.done / below.total : 0
     return { done: w * share, total: w, count: below.count, doneCount: below.doneCount }
   }
+  // An agent with no tasks of its own is a unit of work, but not a task: it weighs 1
+  // and is not counted. Once it ended, however it ended, nothing is left to do there.
   if (n.children.length === 0) {
-    const isDone = n.agent.status === 'completed'
-    return { done: isDone ? 1 : 0, total: 1, count: 1, doneCount: isDone ? 1 : 0 }
+    const isOver = n.agent.status !== 'running'
+    return { done: isOver ? 1 : 0, total: 1, count: 0, doneCount: 0 }
   }
   if (n.agent.status === 'completed')
     return { done: below.total, total: below.total, count: below.count, doneCount: below.count }
@@ -270,6 +313,11 @@ const agentsRunning = (m: Model): number => m.agents.filter(a => a.status === 'r
 
 const plural = (n: number, word: string): string => `${n} ${word}${n === 1 ? '' : 's'}`
 
+// A bar's figure: done/total tasks, or a percentage where only agents lie beneath.
+const figure = (m: Measure): string => (m.count > 0 ? `${m.doneCount}/${m.count}` : `${percent(m)}%`)
+
+const USAGE = 'Usage: /task-progress [open | close | clear]'
+
 // ---- the mod ---------------------------------------------------------------
 
 export const register: Register = (on, options) => {
@@ -294,12 +342,14 @@ export const register: Register = (on, options) => {
     const arg = e.args.trim().toLowerCase()
     if (arg === 'clear' || arg === 'reset') {
       await update($, model, () => EMPTY)
+      await update($, confirmClear, () => false)
       return { text: 'Task progress cleared.' }
     }
     if (arg === 'close') {
       await $.ui.close({ id: PANE })
       return { text: 'Progress pane closed.' }
     }
+    if (arg !== '' && arg !== 'open') return { text: USAGE }
     const opened = await $.ui.open({ id: PANE, title: TITLE })
 
     return {
@@ -407,10 +457,25 @@ export const register: Register = (on, options) => {
 
   on('agent.report', async ($, e, next) => {
     const now = await $.clock.now()
-    await update($, model, m => ({
-      ...m,
-      agents: m.agents.map(a => (a.id === e.agentId ? { ...a, status: e.status, endedAt: now } : a)),
-    }))
+    // An agent spawned before the mod loaded is first seen here: keep it, so the
+    // row its tasks made stops spinning.
+    await update($, model, m =>
+      m.agents.some(a => a.id === e.agentId)
+        ? {
+            ...m,
+            agents: m.agents.map(a =>
+              a.id === e.agentId ? { ...a, status: e.status, endedAt: now } : a,
+            ),
+          }
+        : upsertAgent(m, {
+            id: e.agentId,
+            description: `agent ${e.agentId.slice(0, 8)}`,
+            subagentType: e.subagentType,
+            status: e.status,
+            startedAt: m.tasks.find(t => t.agentId === e.agentId)?.createdAt ?? now,
+            endedAt: now,
+          }),
+    )
 
     return next(e)
   }).catch(($, e, next) => next(e))
@@ -419,6 +484,7 @@ export const register: Register = (on, options) => {
     const { Box, Text, Progress, Button } = $.ui.resolve(e)
     const m = await read($, model)
     const hide = await read($, hideDone)
+    const confirming = await read($, confirmClear)
     const width = Math.max(20, e.props.bodyColumns)
     const roots = buildTree(m)
     const all = roots.map(measure).reduce(plus, ZERO)
@@ -467,7 +533,7 @@ export const register: Register = (on, options) => {
                 label={fit(`${indent}${name}`, barWidth)}
                 value={row.m.done}
                 max={row.m.total}
-                valueText={`${row.m.doneCount}/${row.m.count}`}
+                valueText={figure(row.m)}
               />
             </Box>
           )
@@ -503,7 +569,7 @@ export const register: Register = (on, options) => {
                 label={fit(name, barWidth)}
                 value={row.m.done}
                 max={row.m.total}
-                valueText={`${row.m.doneCount}/${row.m.count}`}
+                valueText={figure(row.m)}
               />
             ) : (
               <Progress label={fit(name, barWidth)} />
@@ -536,7 +602,7 @@ export const register: Register = (on, options) => {
           label="Thread"
           value={all.done}
           max={all.total}
-          valueText={`${percent(all)}% · ${all.doneCount}/${all.count}`}
+          valueText={all.count > 0 ? `${percent(all)}% · ${all.doneCount}/${all.count}` : `${percent(all)}%`}
         />
         {activity && mainAct !== undefined && (
           <Text dimColor>{fit(`now: ${mainAct.tool} · ${plural(mainAct.calls, 'call')}`, width)}</Text>
@@ -549,9 +615,20 @@ export const register: Register = (on, options) => {
             key="hide"
             label={hide ? 'Show done' : 'Hide done'}
             hotkey="h"
-            onPress={() => update($, hideDone, v => !v)}
+            onPress={async () => {
+              await update($, confirmClear, () => false)
+              await update($, hideDone, v => !v)
+            }}
           />
-          <Button key="clear" label="Clear" hotkey="c" onPress={() => update($, model, () => EMPTY)} />
+          <Button
+            key="clear"
+            label={confirming ? 'Clear: press again' : 'Clear'}
+            hotkey="c"
+            onPress={async () => {
+              if (confirming) await update($, model, () => EMPTY)
+              await update($, confirmClear, v => !v)
+            }}
+          />
           {running > 0 && <Text dimColor>{plural(running, 'agent')} running</Text>}
         </Box>
       </Box>
@@ -574,12 +651,13 @@ export const register: Register = (on, options) => {
       const bar = '▰'.repeat(filled) + '▱'.repeat(cells - filled)
       const running = agentsRunning(m)
       const tail = running > 0 ? ` · ${plural(running, 'agent')} running` : ''
+      const count = all.count > 0 ? ` · ${all.doneCount}/${all.count} tasks` : ''
 
       return (
         <Box>
           <Text dimColor>Progress </Text>
           <Text>{bar}</Text>
-          <Text dimColor>{` ${percent(all)}% · ${all.doneCount}/${all.count} tasks${tail}`}</Text>
+          <Text dimColor>{` ${percent(all)}%${count}${tail}`}</Text>
         </Box>
       )
     })
