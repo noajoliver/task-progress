@@ -54,8 +54,6 @@ claude plugin install task-progress --marketplace noajoliver/task-progress
 
 Answer `y` to add the marketplace, then pick a scope; the user scope makes it part of every session you start. In the desktop app, where `/plugin` does not run: click + next to the prompt box, then Plugins, Add marketplace with `noajoliver/task-progress`, then Add plugin.
 
-This repository is private, so an installer needs two things: an invitation to it on GitHub, and a git credential for github.com on their own computer (an SSH key, or `gh auth login` followed by `gh auth setup-git`). The install never prompts for one.
-
 The pane draws on the terminal, the desktop app, VS Code and the mobile apps; the desktop app also shows it as a widget.
 
 ## Limits
