@@ -25,10 +25,22 @@ Branches and commits:
 - Merge with a merge commit, so each commit's message reaches main.
 
 Opening:
-- The tests pass and the code type-checks: `claude plugin test .` runs the
-  mod's tests, and `claude plugin validate .` checks `plugin.json`,
-  `marketplace.json` and `hooks/hooks.json`. No secrets or real user data in
-  the diff.
+- The tests pass, the manifests validate and the code type-checks. These are
+  three separate commands, run from the repo root:
+  - `claude plugin test .` runs the mod's tests. It does not type-check: a
+    type error still passes.
+  - `claude plugin validate .` checks `plugin.json`, `marketplace.json` and
+    `hooks/hooks.json`. Its warnings that CLAUDE.md isn't loaded as context and
+    that there is no icon are expected.
+  - `npx -p typescript tsc --noEmit -p .` type-checks. `tsconfig.json`
+    extends `.claude-plugin/types/tsconfig.json`, which Claude Code writes
+    (gitignored) the first time it loads the mod, so load the mod once in a
+    Claude Code session before running it.
+
+  `plugin test` needs a recent Claude Code (2.1.345 has it; 2.1.86 does not).
+  Cloud sessions can run `validate` only: hooks modules are turned off there,
+  so run the tests over Remote Control on the owner's computer.
+- No secrets or real user data in the diff.
 - A change to the mod's behavior, options or install steps updates
   `README.md`. A change users should pick up bumps `version` in
   `.claude-plugin/plugin.json`.
