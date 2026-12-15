@@ -1,5 +1,5 @@
 import { atom, read, update } from 'claude-code'
-import type { Register } from 'claude-code'
+import type { EngineInterface, Register } from 'claude-code'
 
 import type { Activity, AgentNode, ChecklistState, Model, TaskNode, TaskStatus } from '../types'
 
@@ -704,6 +704,12 @@ const pageDocPath = (sessionId: string): string =>
 const pickPageServer = (names: Iterable<string>): string | undefined =>
   [...names].flatMap(n => /^mcp__((?:claude[_-]ai[_-])?claude[_-]artifacts)__db_write$/i.exec(n)?.slice(1, 2) ?? [])[0]
 
+// What the page writer uses of a hook's $.
+type PageDollar = Pick<EngineInterface, 'env' | 'tool' | 'mcp' | 'session' | 'state'>
+
+// How long a checklist call waits for its page write.
+const PAGE_WAIT = 5000
+
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 // The read mode a db_write refusal asks shared_live to name.
 const SHARED_MODE = /shared_live\W+(?:to\s+)?\W*(users|org|public)\b/i
@@ -924,9 +930,67 @@ export const register: Register = (on, options) => {
   const stepFigures = flag('subtaskProgress', true)
   const livePageOption = typeof options.livePage === 'string' ? options.livePage : ''
   // The live page's writes, in order; its id once looked up; whether it is public.
-  let pageWork: Promise<void> = Promise.resolve()
+  let pageWork: Promise<string> = Promise.resolve('off')
   // sharedLive: the page's read mode, as a refusal named it; db_write must echo it.
   let pageId: { link: string; slug: string; sharedLive?: string } | undefined
+  // How the last page write went, as said on a call result.
+  let reportedOutcome = 'off'
+
+  // Writes one update to the live page; answers how it went, in a few words.
+  const writePage = async ($: PageDollar, data: PageDoc): Promise<string> => {
+    const link = livePageOption !== '' ? livePageOption : ((await $.env.get('TASK_PROGRESS_PAGE')) ?? '')
+    if (link.trim() === '') return 'off'
+    let server = pickPageServer((await $.tool.list()).map(t => t.name))
+    // A deferred server's tools may be missing from the list: ask for it by name.
+    if (server === undefined) {
+      const joined = await $.mcp.connect('claude-artifacts')
+      if (!joined.isConnected) return `failed: no artifacts server (${joined.message})`
+      server = joined.server
+    }
+    // db_get takes the artifact's id only, so a link is looked up once.
+    if (pageId === undefined || pageId.link !== link) {
+      const raw = pageSlug(link)
+      if (UUID.test(raw)) pageId = { link, slug: raw }
+      else {
+        const got = await $.mcp.call(server, 'get_artifact', { slug: raw })
+        const slug = got.isError ? undefined : SLUG_FIELD.exec(textOf(got))?.[1]
+        if (slug === undefined)
+          return `failed: get_artifact on ${server} gave no id for ${raw}: ${textOf(got).slice(0, 200)}`
+        pageId = { link, slug }
+      }
+    }
+    const page = pageId
+    const { slug } = page
+    const path = pageDocPath(await $.session.id())
+    const write = (ifVersion: number | undefined) =>
+      $.mcp.call(server, 'db_write', {
+        slug,
+        ops: [{ op: 'set', path, data, ...(ifVersion === undefined ? {} : { ifVersion }) }],
+        ...(page.sharedLive === undefined ? {} : { shared_live: page.sharedLive }),
+      })
+    let wrote = await write((await read($, pageVersion))[path])
+    // A shared page takes writes only when they name how it is shared, as the
+    // refusal says; one that names no mode drops what was sent, since the page
+    // may have been unshared.
+    if (wrote.isError && /shared_live/.test(textOf(wrote))) {
+      page.sharedLive = SHARED_MODE.exec(textOf(wrote))?.[1]
+      wrote = await write((await read($, pageVersion))[path])
+    }
+    // A version this session doesn't know (a reload, or a first write over an
+    // earlier run's document): read the one stored and write once more.
+    if (wrote.isError) {
+      const got = await $.mcp.call(server, 'db_get', { slug, path })
+      wrote = await write(got.isError ? undefined : versionIn(textOf(got)))
+    }
+    const version = wrote.isError ? undefined : versionIn(textOf(wrote))
+    await update($, pageVersion, v => {
+      const { [path]: _, ...rest } = v
+      return version === undefined ? rest : { ...rest, [path]: version }
+    })
+    return wrote.isError
+      ? `failed: db_write on ${server} refused: ${textOf(wrote).slice(0, 200)}`
+      : `written to ${path} on ${server}`
+  }
 
   on('session.start', async ($, e, next) => {
     await $.command.register({
@@ -1046,62 +1110,34 @@ export const register: Register = (on, options) => {
     } catch {
       // The card went out; the mirror catches up at the next update.
     }
-    // The live page: the main loop's list, once the card went out. It runs
-    // behind the call, one write after another, so a slow server never holds the
-    // turn; a failure leaves the card as it went, and the next update writes again.
+    // The live page: the main loop's list, once the card went out. The call
+    // waits for the write, but no more than PAGE_WAIT; a write still going on
+    // then finishes behind it. A failure leaves the card as it went, and is said
+    // on the call's result, once for each new reason, so it can be fixed.
     // A start_new with no steps yet empties the page's card too.
     if (loop === MAIN && (list.steps.length > 0 || startNew)) {
       const data = pageDoc(applied.m, list, applied.ids, now)
-      pageWork = pageWork
-        .then(async () => {
-          const link = livePageOption !== '' ? livePageOption : ((await $.env.get('TASK_PROGRESS_PAGE')) ?? '')
-          if (link.trim() === '') return
-          const server = pickPageServer((await $.tool.list()).map(t => t.name))
-          if (server === undefined) return
-          // db_get takes the artifact's id only, so a link is looked up once.
-          if (pageId === undefined || pageId.link !== link) {
-            const raw = pageSlug(link)
-            if (UUID.test(raw)) pageId = { link, slug: raw }
-            else {
-              const got = await $.mcp.call(server, 'get_artifact', { slug: raw })
-              const slug = got.isError ? undefined : SLUG_FIELD.exec(textOf(got))?.[1]
-              if (slug === undefined) return
-              pageId = { link, slug }
-            }
-          }
-          const page = pageId
-          const { slug } = page
-          const path = pageDocPath(await $.session.id())
-          const write = (ifVersion: number | undefined) =>
-            $.mcp.call(server, 'db_write', {
-              slug,
-              ops: [{ op: 'set', path, data, ...(ifVersion === undefined ? {} : { ifVersion }) }],
-              ...(page.sharedLive === undefined ? {} : { shared_live: page.sharedLive }),
-            })
-          let wrote = await write((await read($, pageVersion))[path])
-          // A shared page takes writes only when they name how it is shared, as
-          // the refusal says; one that names no mode drops what was sent, since
-          // the page may have been unshared.
-          if (wrote.isError && /shared_live/.test(textOf(wrote))) {
-            page.sharedLive = SHARED_MODE.exec(textOf(wrote))?.[1]
-            wrote = await write((await read($, pageVersion))[path])
-          }
-          // A version this session doesn't know (a reload, or a first write over
-          // an earlier run's document): read the one stored and write once more.
-          if (wrote.isError) {
-            const got = await $.mcp.call(server, 'db_get', { slug, path })
-            wrote = await write(got.isError ? undefined : versionIn(textOf(got)))
-          }
-          const version = wrote.isError ? undefined : versionIn(textOf(wrote))
-          await update($, pageVersion, v => {
-            const { [path]: _, ...rest } = v
-            return version === undefined ? rest : { ...rest, [path]: version }
-          })
-        })
-        .catch(() => {
-          // The page is a second view; the card is the one that must go out.
-        })
-      void pageWork
+      const work = (pageWork = pageWork.then(
+        () =>
+          writePage($, data).catch(
+            (err: unknown) => `failed: ${err instanceof Error ? err.message : String(err)}`,
+          ),
+        () => 'failed',
+      ))
+      const waited = $.clock.sleep(PAGE_WAIT).then(
+        () => `failed: no answer from the artifacts server within ${PAGE_WAIT / 1000} s`,
+        () => new Promise<string>(() => {}),
+      )
+      const outcome = await Promise.race([work, waited])
+      try {
+        $.ui.log(`task-progress live page: ${outcome}`, { to: 'debug' })
+      } catch {
+        // The log is a nicety.
+      }
+      const isNew = outcome !== reportedOutcome
+      reportedOutcome = outcome
+      if (isNew && outcome.startsWith('failed') && 'result' in ran && ran.result !== undefined)
+        return { ...ran, context: [...(ran.context ?? []), `task-progress live page: ${outcome}`] }
     }
 
     return ran

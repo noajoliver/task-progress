@@ -885,6 +885,7 @@ const artifacts = (
   on('tool.list', () => ({
     value: (opts.tools ?? ['mcp__other__db_write', DB_WRITE, CHECKLIST]).map(name => ({ name, description: '', mcp: true })),
   }))
+  on('mcp.connect', () => ({ value: { isConnected: false, reason: 'unlisted' as const, message: 'no such server' } }))
   on('mcp.call', (_, e) => {
     calls.push({ server: e.server, tool: e.tool, args: e.args })
     const text = (t: string, isError = false) => ({ value: { content: [{ type: 'text', text: t }], isError } })
@@ -1035,4 +1036,30 @@ test('a start_new with no steps yet empties the live page too', { options: { liv
   const last = writes(calls).at(-1)!
   expect(last.ifVersion).toBe(1)
   expect(last.data).toMatchObject({ title: 'Next job', steps: [], done: 0, total: 0, pct: 0 })
+})
+
+test('a page write that failed is said on the checklist result, once for each reason', { options: { livePage: PAGE_ID } }, async ($, on) => {
+  engine(on)
+  on('session.id', () => ({ value: 's' }))
+  on('tool.list', () => ({ value: [{ name: DB_WRITE, description: '', mcp: true }] }))
+  on('mcp.call', () => {
+    throw new Error('server down')
+  })
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  const first = await $.tool.call(card('Job\n\n✱ One'))
+  expect(first.context).toEqual(['task-progress live page: failed: server down'])
+  // The same reason again goes unsaid.
+  const second = await $.tool.call(card('Job\n\n✓ One'))
+  expect(second.context ?? []).toEqual([])
+})
+
+test('with no artifacts server in the list, the page writer asks for it by name', { options: { livePage: PAGE_ID } }, async ($, on) => {
+  const calls: McpCall[] = []
+  engine(on)
+  artifacts(on, calls, { tools: [CHECKLIST] })
+  on('mcp.connect', (_, e) => ({ value: { isConnected: true, server: String(e.server) } }))
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await $.tool.call(card('Job\n\n✱ One'))
+  await settle()
+  expect(calls.map(c => `${c.server} ${c.tool}`)).toEqual(['claude-artifacts db_write'])
 })
