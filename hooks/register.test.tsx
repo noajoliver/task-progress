@@ -547,6 +547,31 @@ test(
 )
 
 test(
+  'with subtaskProgress, a sub-step with an agent under it still counts as a part (Codex)',
+  { options: { subtaskProgress: true } },
+  async ($, on) => {
+    const sent: string[] = []
+    engine(on, sent)
+    await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+    await $.tool.call(card('Job\n\n✱ Build\n  ✓ Part A\n  ✱ Part B\n  ○ Part C'))
+    await $.agent.spawn(SPAWN)
+    await $.tool.call(card('Job\n\n✱ Build\n  ✓ Part A\n  ✱ Part B\n  ○ Part C'))
+    // Build's parts: Part A, Part B, its agent and Part C. Part B's: its agent.
+    expect(sent[1]).toContain(`✱ ${I}› Build · 1/4 · `)
+    expect(sent[1]).toContain(`  ✱ ${I}${I}›› Part B · 0/1 · 0%\n`)
+    await $.agent.report({
+      agentId: 'agent-1',
+      subagentType: 'general-purpose',
+      provider: PROVIDER,
+      status: 'completed',
+      text: 'x',
+    })
+    await $.tool.call(card('Job\n\n✱ Build\n  ✓ Part A\n  ✓ Part B\n  ○ Part C'))
+    expect(sent[2]).toContain(`✱ ${I}› Build · 3/4 · `)
+  },
+)
+
+test(
   'with subtaskProgress and no header, the first step carries only the summary, and the nudge names the counts',
   { options: { subtaskProgress: true } },
   async ($, on) => {

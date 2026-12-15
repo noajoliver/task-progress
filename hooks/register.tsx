@@ -743,19 +743,25 @@ const measure = (n: Node): Measure => {
 }
 
 // The parts beneath a node, as a step's count on the card: every task with no
-// sub-tasks, and every agent as one part, whatever tasks of its own it made,
-// done once it ended. A completed task closes all beneath it. A node with
-// nothing beneath it has no parts.
-const units = (n: Node): { done: number; total: number } => {
-  const leaves = (c: Node, closed: boolean): { done: number; total: number } => {
+// sub-tasks (agents under it or not), and every agent as one part, whatever
+// tasks of its own it made, done once it ended. A completed task closes all
+// beneath it. The node itself is not one of its parts, and a node with nothing
+// beneath it has none.
+type Units = { done: number; total: number }
+const units = (n: Node): Units => {
+  const add = (a: Units, b: Units): Units => ({ done: a.done + b.done, total: a.total + b.total })
+  const below = (c: Node, shut: boolean): Units =>
+    c.children.map(k => leaves(k, shut)).reduce(add, { done: 0, total: 0 })
+  const leaves = (c: Node, closed: boolean): Units => {
     if (c.kind === 'agent') return { done: closed || c.agent.status !== 'running' ? 1 : 0, total: 1 }
     const shut = closed || c.task.status === 'completed'
-    if (c.children.length === 0) return { done: shut ? 1 : 0, total: 1 }
-    return c.children
-      .map(k => leaves(k, shut))
-      .reduce((a, b) => ({ done: a.done + b.done, total: a.total + b.total }), { done: 0, total: 0 })
+    // An agent beneath a task does not make it a parent: the task is still a part.
+    const own = c.children.some(k => k.kind === 'task') ? { done: 0, total: 0 } : { done: shut ? 1 : 0, total: 1 }
+    return add(own, below(c, shut))
   }
-  return n.children.length === 0 ? { done: 0, total: 0 } : leaves(n, false)
+  if (n.children.length === 0) return { done: 0, total: 0 }
+  if (n.kind === 'agent') return leaves(n, false)
+  return below(n, n.task.status === 'completed')
 }
 
 type Row = { depth: number; node: Node; m: Measure }
