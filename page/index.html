@@ -57,13 +57,19 @@ const card=d=>{
   const t=setTimeout(()=>{$('empty').textContent='Still connecting. Progress appears here once the page can reach its data.'},10000);
   const db=await claude.use('db');
   if(!db){clearTimeout(t);$('empty').textContent='Live data is not available in this view.';return;}
-  db.collection('progress').onSnapshot(snap=>{
-    clearTimeout(t);
-    const docs=snap.docs.map(d=>d.data()).sort((a,b)=>String(b.updatedAt||'').localeCompare(String(a.updatedAt||'')));
+  let docs=[];
+  const draw=()=>{
     $('empty').hidden=docs.length>0;
     $('empty').textContent='No progress yet. A thread shows up here at its first checklist update.';
     // The latest threads only: older ones stay stored but drop off the page.
     $('threads').innerHTML=docs.slice(0,12).map(card).join('');
+  };
+  // Cards turn stale by the clock alone, so draw again each minute.
+  setInterval(()=>{if(docs.length)draw()},60*1000);
+  db.collection('progress').onSnapshot(snap=>{
+    clearTimeout(t);
+    docs=snap.docs.map(d=>d.data()).sort((a,b)=>String(b.updatedAt||'').localeCompare(String(a.updatedAt||'')));
+    draw();
   },()=>{clearTimeout(t);$('empty').textContent='Could not read progress.'});
 })();
 }
