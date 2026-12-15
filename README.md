@@ -31,6 +31,8 @@ A Claude Code Projects thread, whether it runs in the cloud or on your computer 
 - The card changes only when Claude updates the checklist, so an agent shows as finished at the next update.
 - The system-prompt section asks Claude to keep progress on the checklist rather than in a task list nobody sees there, to mark the step it is on before spawning agents, to indent sub-steps, and to update the checklist when an agent reports. A session counts as a project thread when it has the thread server's `mcp__hearthbot__update_progress_checklist`, even if it also has a task list (cloud threads have both); there, an agent nests under the checklist step in progress rather than a task-list task. Another server's tool ending in `__update_progress_checklist`, or the older `send_message`, counts only when there is no task list, since other sessions can have those too.
 
+- With the `subtaskProgress` option on (off by default), an open step that has sub-steps or subagents of its own also gets their count and percentage at the end of its text: `✱ ⠀⠀› Build the button · 1/3 · 33%`. The count is of its parts: sub-steps without sub-steps of their own, and each subagent as one part (done once it ends), whatever tasks of its own it made. The title row counts steps only, so a step's count can include agents the title row's does not. The percentage weighs them as the title row does. The colored bar stays on the title row only, a finished step, struck through on the card, goes without numbers, and a list with no header keeps only the summary on its first step. With the option off, a count Claude writes at the end of a step is its own text and stays.
+
 Turn it off with the `checklist` option.
 
 ## Commands
@@ -50,6 +52,7 @@ Set in the plugin's config menu or under `pluginConfigs.task-progress` in settin
 | `band` | true | show the summary line above the prompt while the pane is not on screen |
 | `activity` | true | show the latest tool call under the thread and each running agent |
 | `checklist` | true | in a project thread, add the summary and the subagents to each checklist update |
+| `subtaskProgress` | false | in a project thread, give each open step with sub-steps or subagents their count and percentage |
 
 ## Install
 
