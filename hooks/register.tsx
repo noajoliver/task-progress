@@ -442,7 +442,15 @@ const renderChecklist = (m: Model, list: Checklist, ids: readonly string[]): str
     count++
     if (closed[i]) doneCount++
   })
-  const stepAt = new Map(list.steps.map((step, i) => [step.line, { step, id: ids[i] }]))
+  // A step's agents go after its own sub-steps: at the line of the last step in
+  // its block, the deeper step's agents before its parent's.
+  const endsAt = new Map<number, { step: Step; id: string | undefined }[]>()
+  list.steps.forEach((step, i) => {
+    let last = i
+    while (list.steps[last + 1] !== undefined && list.steps[last + 1]!.depth > step.depth) last++
+    const end = list.steps[last]!.line
+    endsAt.set(end, [{ step, id: ids[i] }, ...(endsAt.get(end) ?? [])])
+  })
 
   const out: string[] = []
   list.lines.forEach((raw, line) => {
@@ -453,15 +461,16 @@ const renderChecklist = (m: Model, list: Checklist, ids: readonly string[]): str
       return
     }
     out.push(raw)
-    const at = stepAt.get(line)
-    if (at?.id === undefined) return
-    const id = at.id
-    const indent = '  '.repeat(at.step.depth + 1)
-    for (const a of mine.agents
-      .filter(a => a.parentTask === id)
-      .sort((x, y) => x.startedAt - y.startedAt)) {
-      const failed = a.status === 'failed' || a.status === 'stopped' ? ` (${a.status})` : ''
-      out.push(fit(`${indent}${AGENT_STEP[a.status]} ${AGENT_MARK} ${a.description}${failed}`, 60))
+    for (const at of endsAt.get(line) ?? []) {
+      const id = at.id
+      if (id === undefined) continue
+      const indent = '  '.repeat(at.step.depth + 1)
+      for (const a of mine.agents
+        .filter(a => a.parentTask === id)
+        .sort((x, y) => x.startedAt - y.startedAt)) {
+        const failed = a.status === 'failed' || a.status === 'stopped' ? ` (${a.status})` : ''
+        out.push(fit(`${indent}${AGENT_STEP[a.status]} ${AGENT_MARK} ${a.description}${failed}`, 60))
+      }
     }
   })
   return out.join('\n')

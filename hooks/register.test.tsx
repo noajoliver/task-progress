@@ -368,7 +368,7 @@ test('a checklist update gets its summary and the agents under their steps', asy
   await $.tool.call(card('Build the parser\n\n✓ Read the spec\n✱ Write the tokenizer\n○ Ship it'))
   expect(sent[0]).toBe('Build the parser · 1/3 · 33%\n\n✓ Read the spec\n✱ Write the tokenizer\n○ Ship it')
 
-  // An agent spawned now nests under the step in progress, with its sub-steps.
+  // An agent spawned now nests under the step in progress, after its sub-steps.
   await $.agent.spawn(SPAWN)
   await $.tool.call(
     card('Build the parser\n\n✓ Read the spec\n✱ Write the tokenizer\n  ✓ Numbers\n  ✱ Strings\n○ Ship it'),
@@ -379,9 +379,9 @@ test('a checklist update gets its summary and the agents under their steps', asy
       '',
       '✓ Read the spec',
       '✱ Write the tokenizer',
-      '  ✱ ⤷ Helper',
       '  ✓ Numbers',
       '  ✱ Strings',
+      '  ✱ ⤷ Helper',
       '○ Ship it',
     ].join('\n'),
   )

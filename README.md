@@ -26,7 +26,7 @@ Where the session has a task list, a short system-prompt section asks Claude to 
 A Claude Code Projects thread that runs on your computer over Remote Control has no task list, and you follow it in the Projects view, where the pane does not show. There the thread's checklist card is the view of progress, and the mod fills it in:
 
 - Each checklist update Claude sends (the thread's `update_progress_checklist` tool, or the older `send_message` with `live_status: "update"`) is mirrored as the tree: a step is a task, and a step indented two spaces under another is its subtask.
-- The card gets the list's summary on its header line (`Build the parser · 2/4 · 44%`) and, under each step, a line for every subagent spawned while that step was in progress: `✱ ⤷ description` while it runs, `✓` once it reported, `✗ … (failed)` or `(stopped)` otherwise.
+- The card gets the list's summary on its header line (`Build the parser · 2/4 · 44%`) and, under each step after its own sub-steps, a line for every subagent spawned while that step was in progress: `✱ ⤷ description` while it runs, `✓` once it reported, `✗ … (failed)` or `(stopped)` when the agent itself failed or was stopped. An agent that reports normally shows `✓` even when the work it was given failed: the mark is the agent's own status, not a reading of its report.
 - The card changes only when Claude updates the checklist, so an agent shows as finished at the next update.
 - The system-prompt section asks Claude to mark the step it is on before spawning agents, to indent sub-steps, and to update the checklist when an agent reports.
 
