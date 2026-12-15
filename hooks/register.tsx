@@ -730,11 +730,35 @@ const textOf = (r: { content?: readonly { text?: string }[] }): string =>
 // (db_write must echo it), kept across one session's writes.
 type PageCache = { page?: { link: string; slug: string; sharedLive?: string } }
 
+// A project thread's wake names its project: <project id="chan_…" type="project">.
+const PROJECT_TAG = /<project\s+id="(chan_[A-Za-z0-9]+)"/
+
+// The page for this thread's project. The setting holds entries split by
+// commas, semicolons or line breaks: `chan_…=<link>` for one project, and a
+// bare link for every thread no entry names. With no match there is no page.
+const pageFor = (setting: string, project: string | undefined): string => {
+  let fallback = ''
+  for (const entry of setting.split(/[\s,;]+/)) {
+    const at = /^(chan_[A-Za-z0-9]+)=(.+)$/.exec(entry)
+    if (at === null) {
+      if (entry !== '' && fallback === '') fallback = entry
+    } else if (at[1] === project) return at[2]!
+  }
+  return fallback
+}
+
 // Writes one update to the live page; answers how it went, in a few words.
-async function writePage($: PageDollar, data: PageDoc, option: string, cache: PageCache): Promise<string> {
+async function writePage(
+  $: PageDollar,
+  data: PageDoc,
+  option: string,
+  project: string | undefined,
+  cache: PageCache,
+): Promise<string> {
   // An environment the host won't read counts as unset.
-  const link = option !== '' ? option : ((await $.env.get('TASK_PROGRESS_PAGE').catch(() => undefined)) ?? '')
-  if (link.trim() === '') return 'off'
+  const setting = option !== '' ? option : ((await $.env.get('TASK_PROGRESS_PAGE').catch(() => undefined)) ?? '')
+  const link = pageFor(setting.trim(), project)
+  if (link === '') return 'off'
   let server = pickPageServer((await $.tool.list()).map(t => t.name))
   // A deferred server's tools may be missing from the list: ask for it by name.
   if (server === undefined) {
@@ -994,9 +1018,17 @@ export const register: Register = (on, options) => {
   // The live page's writes, in order; its id once looked up; whether it is public.
   let pageWork: Promise<string> = Promise.resolve('off')
   const pageCache: PageCache = {}
+  // The project this thread belongs to, from its first wake.
+  let project: string | undefined
   // How the last page write went, as said on a call result.
   let reportedOutcome = ''
 
+
+  // A project thread learns its project from the first wake that names one.
+  on('prompt.submit', async ($, e, next) => {
+    if (project === undefined) project = PROJECT_TAG.exec(e.text)?.[1]
+    return next(e)
+  }).catch(($, e, next) => next(e))
 
   on('session.start', async ($, e, next) => {
     await $.command.register({
@@ -1125,7 +1157,7 @@ export const register: Register = (on, options) => {
     if (loop === MAIN && (list.steps.length > 0 || startNew)) {
       const work = (pageWork = pageWork.then(
         () =>
-          writePage($, pageDoc(applied.m, list, applied.ids, now), livePageOption, pageCache).catch(
+          writePage($, pageDoc(applied.m, list, applied.ids, now), livePageOption, project, pageCache).catch(
             (err: unknown) => `failed: ${err instanceof Error ? err.message : String(err)}`,
           ),
         () => 'failed',

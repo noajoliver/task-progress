@@ -96,7 +96,12 @@ const engine = (on: On, sent: string[] = [], calls: Record<string, unknown>[] = 
   })
   on('agent.spawn', () => ({ model: 'm', agentId: 'agent-1' }))
   on('agent.report', (_, e) => ({ text: e.text }))
+  on('prompt.submit', (_, e) => ({ text: e.text }))
 }
+
+// A project thread's wake, as its first prompt carries it.
+const wake = (project: string) =>
+  `<wake reason="mention"><project id="${project}" type="project"><thread ts="cmsg_1"><message>go</message></thread></project></wake>`
 
 const plan = async ($: Engine) => {
   await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
@@ -1078,4 +1083,55 @@ test('a checklist update the thread server refuses never reaches the page', { op
   await $.tool.call(card('Job\n\n✱ One'))
   await settle()
   expect(calls).toEqual([])
+})
+
+const PER_PROJECT = `chan_Other=other-link;\nchan_A1=${PAGE_ID}`
+
+test('each project writes to its own page, named by the wake', { options: { livePage: PER_PROJECT } }, async ($, on) => {
+  const calls: McpCall[] = []
+  engine(on)
+  artifacts(on, calls)
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await $.prompt.submit({ text: wake('chan_A1'), wait: true, origin: { kind: 'projects-relay' } })
+  // A later message naming another project doesn't move the thread.
+  await $.prompt.submit({ text: wake('chan_Other'), wait: true, origin: { kind: 'projects-relay' } })
+  await $.tool.call(card('Job\n\n✱ One'))
+  await settle()
+  expect(calls.map(c => c.args.slug)).toEqual([PAGE_ID])
+  expect(writes(calls)).toHaveLength(1)
+})
+
+test('another project looks up its own page', { options: { livePage: PER_PROJECT } }, async ($, on) => {
+  const calls: McpCall[] = []
+  engine(on)
+  artifacts(on, calls)
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await $.prompt.submit({ text: wake('chan_Other'), wait: true, origin: { kind: 'projects-relay' } })
+  await $.tool.call(card('Job\n\n✱ One'))
+  await settle()
+  expect(calls[0]?.tool).toBe('get_artifact')
+  expect(calls[0]?.args.slug).toBe('other-link')
+})
+
+test('a thread no entry names writes nowhere, or to the bare link when there is one', { options: { livePage: PER_PROJECT } }, async ($, on) => {
+  const calls: McpCall[] = []
+  engine(on)
+  artifacts(on, calls)
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await $.prompt.submit({ text: wake('chan_Elsewhere'), wait: true, origin: { kind: 'projects-relay' } })
+  const first = await $.tool.call(card('Job\n\n✱ One'))
+  await settle()
+  expect(calls).toEqual([])
+  expect(first.context ?? []).toEqual([])
+})
+
+test('the bare link is the page for every project no entry names', { options: { livePage: `chan_Other=other-link, ${PAGE_ID}` } }, async ($, on) => {
+  const calls: McpCall[] = []
+  engine(on)
+  artifacts(on, calls)
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await $.prompt.submit({ text: wake('chan_Elsewhere'), wait: true, origin: { kind: 'projects-relay' } })
+  await $.tool.call(card('Job\n\n✱ One'))
+  await settle()
+  expect(calls.map(c => c.args.slug)).toEqual([PAGE_ID])
 })
