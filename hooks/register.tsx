@@ -732,7 +732,7 @@ type PageCache = { page?: { link: string; slug: string; sharedLive?: string } }
 // Writes one update to the live page; answers how it went, in a few words.
 async function writePage($: PageDollar, data: PageDoc, option: string, cache: PageCache): Promise<string> {
   const link = option !== '' ? option : ((await $.env.get('TASK_PROGRESS_PAGE')) ?? '')
-  if (link.trim() === '') return 'off'
+  if (link.trim() === '') return 'off (no livePage option or TASK_PROGRESS_PAGE)'
   let server = pickPageServer((await $.tool.list()).map(t => t.name))
   // A deferred server's tools may be missing from the list: ask for it by name.
   if (server === undefined) {
@@ -988,12 +988,12 @@ export const register: Register = (on, options) => {
   const activity = flag('activity', true)
   const card = flag('checklist', true)
   const stepFigures = flag('subtaskProgress', true)
-  const livePageOption = typeof options.livePage === 'string' ? options.livePage : ''
+  const livePageOption = typeof options.livePage === 'string' ? options.livePage.trim() : ''
   // The live page's writes, in order; its id once looked up; whether it is public.
   let pageWork: Promise<string> = Promise.resolve('off')
   const pageCache: PageCache = {}
   // How the last page write went, as said on a call result.
-  let reportedOutcome = 'off'
+  let reportedOutcome = ''
 
 
   on('session.start', async ($, e, next) => {
@@ -1120,10 +1120,9 @@ export const register: Register = (on, options) => {
     // on the call's result, once for each new reason, so it can be fixed.
     // A start_new with no steps yet empties the page's card too.
     if (loop === MAIN && (list.steps.length > 0 || startNew)) {
-      const data = pageDoc(applied.m, list, applied.ids, now)
       const work = (pageWork = pageWork.then(
         () =>
-          writePage($, data, livePageOption, pageCache).catch(
+          writePage($, pageDoc(applied.m, list, applied.ids, now), livePageOption, pageCache).catch(
             (err: unknown) => `failed: ${err instanceof Error ? err.message : String(err)}`,
           ),
         () => 'failed',
@@ -1138,9 +1137,11 @@ export const register: Register = (on, options) => {
       } catch {
         // The log is a nicety.
       }
+      // Every new outcome is said, a first write and a page left off included,
+      // so a page that stays empty says why; the same outcome again goes unsaid.
       const isNew = outcome !== reportedOutcome
       reportedOutcome = outcome
-      if (isNew && outcome.startsWith('failed') && 'result' in ran && ran.result !== undefined)
+      if (isNew && ran.deny === undefined)
         return { ...ran, context: [...(ran.context ?? []), `task-progress live page: ${outcome}`] }
     }
 

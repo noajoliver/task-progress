@@ -986,10 +986,14 @@ test('with no live page set, or no artifacts server, nothing is written', async 
   engine(on, sent)
   artifacts(on, calls)
   await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
-  await $.tool.call(card('Job\n\n✱ One'))
+  const first = await $.tool.call(card('Job\n\n✱ One'))
   await settle()
   expect(sent).toHaveLength(1)
   expect(calls).toEqual([])
+  // Said once, so a page that stays empty says why.
+  expect(first.context).toEqual(['task-progress live page: off (no livePage option or TASK_PROGRESS_PAGE)'])
+  const second = await $.tool.call(card('Job\n\n✓ One'))
+  expect(second.context ?? []).toEqual([])
 })
 
 test("another server's db_write never gets the steps", { options: { livePage: PAGE_ID } }, async ($, on) => {
