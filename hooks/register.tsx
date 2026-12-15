@@ -105,11 +105,11 @@ const checklistHow = (tool: string): string =>
 
 const checklistNudge = (tool: string) => `# Task progress in the checklist
 
-This is a project thread: its person follows progress on the thread's checklist card (${checklistHow(tool)}), not in a task list or pane, so keep progress there. The task-progress mod adds to each of your updates: a done/total summary on the header line, and a "⤷" line for each subagent under the step it was spawned for. So:
+This is a project thread: its person follows progress on the thread's checklist card (${checklistHow(tool)}), not in a task list or pane, so keep progress there. The task-progress mod adds to each of your updates: a done/total summary on the header line and the first step, a "›" before each sub-step's text, and a "⤷" line for each subagent under the step it was spawned for. So:
 - Mark the step you are on ✱ and update the checklist before you spawn subagents for it; they then show under it.
 - Break a large step into sub-steps on their own lines, indented two spaces under it, each with its own ✓, ✱ or ○.
 - Update the checklist again when a subagent reports, so the card shows it finished.
-- Leave the summary and the "⤷" lines out of your own updates: the mod writes them.`
+- Leave the summary, the "›" marks and the "⤷" lines out of your own updates: the mod writes them.`
 
 // ---- reading what the model wrote ------------------------------------------
 
@@ -245,6 +245,10 @@ const STEP = /^(\s*)(?:\*\*)?\s*([✓✱○])\s+(.+?)\s*(?:\*\*)?\s*$/
 const SUMMARY = /\s+·\s+\d+\/\d+\s+·\s+\d+%$/
 const AGENT_MARK = '⤷'
 const AGENT_LINE = /^\s*(?:\*\*)?\s*[✓✱○✗]\s+⤷\s/
+// The card drops the header line and the indents, so the mod also writes the
+// summary onto the first step and a "›" per level before a sub-step's text.
+const DEPTH_MARK = '›'
+const DEPTH_PREFIX = /^(?:›\s*)+/
 
 type Step = { line: number; depth: number; status: TaskStatus; subject: string }
 // headerLine: the index of the header in lines, -1 when the list has none.
@@ -282,7 +286,7 @@ const parseChecklist = (text: string): Checklist => {
       line,
       depth: Math.floor(indent.replace(/\t/g, '  ').length / 2),
       status: STEP_STATUS[mark] ?? 'pending',
-      subject: plain(subject),
+      subject: plain(subject.replace(SUMMARY, '').replace(DEPTH_PREFIX, '')),
     })
   })
   return { header, headerLine, lines, steps }
@@ -417,11 +421,13 @@ const applyChecklist = (
   }
 }
 
+// The card knows only done, in progress and not started, so an agent that
+// failed or was stopped shows as ended, with how it ended in its text.
 const AGENT_STEP: Record<AgentNode['status'], string> = {
   running: '✱',
   completed: '✓',
-  failed: '✗',
-  stopped: '✗',
+  failed: '✓',
+  stopped: '✓',
 }
 
 // The checklist as the card shows it: the header with the list's summary, and
@@ -458,15 +464,29 @@ const renderChecklist = (m: Model, list: Checklist, ids: readonly string[]): str
     endsAt.set(end, [{ step, id: ids[i] }, ...(endsAt.get(end) ?? [])])
   })
 
+  const summary = ` · ${doneCount}/${count} · ${percent(all)}%`
+  const stepAt = new Map(list.steps.map(step => [step.line, step]))
+  const firstStep = list.steps[0]?.line
   const out: string[] = []
   list.lines.forEach((raw, line) => {
     if (AGENT_LINE.test(raw)) return
     if (line === list.headerLine) {
-      const summary = ` · ${doneCount}/${count} · ${percent(all)}%`
       out.push(`${list.header}${summary}`)
       return
     }
-    out.push(raw)
+    const step = stepAt.get(line)
+    if (step === undefined) {
+      out.push(raw)
+      return
+    }
+    // The writer's line, with its own indent, mark and bold, its text written
+    // afresh: a "›" per level, and the summary on the first step.
+    const match = STEP.exec(raw)!
+    const [, indent = '', mark = ''] = match
+    const bold = /^\s*\*\*/.test(raw) && /\*\*\s*$/.test(raw) ? '**' : ''
+    const depth = step.depth > 0 ? `${DEPTH_MARK.repeat(step.depth)} ` : ''
+    const tail = line === firstStep ? summary : ''
+    out.push(`${indent}${bold}${mark} ${depth}${step.subject}${tail}${bold}`)
     for (const at of endsAt.get(line) ?? []) {
       const id = at.id
       if (id === undefined) continue
