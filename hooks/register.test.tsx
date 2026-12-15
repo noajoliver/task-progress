@@ -878,14 +878,18 @@ const settle = async () => {
 const artifacts = (
   on: On,
   calls: McpCall[],
-  opts: { stored?: number; tools?: string[]; shared?: string } = {},
+  opts: { stored?: number; tools?: string[]; shared?: string; connects?: boolean } = {},
 ) => {
   let stored = opts.stored
   on('session.id', () => ({ value: 'sess/1' }))
   on('tool.list', () => ({
     value: (opts.tools ?? ['mcp__other__db_write', DB_WRITE, CHECKLIST]).map(name => ({ name, description: '', mcp: true })),
   }))
-  on('mcp.connect', () => ({ value: { isConnected: false, reason: 'unlisted' as const, message: 'no such server' } }))
+  on('mcp.connect', (_, e) =>
+    opts.connects
+      ? { value: { isConnected: true as const, server: String(e.server) } }
+      : { value: { isConnected: false as const, reason: 'unlisted' as const, message: 'no such server' } },
+  )
   on('mcp.call', (_, e) => {
     calls.push({ server: e.server, tool: e.tool, args: e.args })
     const text = (t: string, isError = false) => ({ value: { content: [{ type: 'text', text: t }], isError } })
@@ -1056,8 +1060,7 @@ test('a page write that failed is said on the checklist result, once for each re
 test('with no artifacts server in the list, the page writer asks for it by name', { options: { livePage: PAGE_ID } }, async ($, on) => {
   const calls: McpCall[] = []
   engine(on)
-  artifacts(on, calls, { tools: [CHECKLIST] })
-  on('mcp.connect', (_, e) => ({ value: { isConnected: true, server: String(e.server) } }))
+  artifacts(on, calls, { tools: [CHECKLIST], connects: true })
   await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
   await $.tool.call(card('Job\n\n✱ One'))
   await settle()

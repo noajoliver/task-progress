@@ -725,6 +725,66 @@ const versionIn = (texts: string): number | undefined => {
 const textOf = (r: { content?: readonly { text?: string }[] }): string =>
   (r.content ?? []).map(b => b.text ?? '').join('\n')
 
+// The page's id once looked up, and its read mode as a refusal named it
+// (db_write must echo it), kept across one session's writes.
+type PageCache = { page?: { link: string; slug: string; sharedLive?: string } }
+
+// Writes one update to the live page; answers how it went, in a few words.
+async function writePage($: PageDollar, data: PageDoc, option: string, cache: PageCache): Promise<string> {
+  const link = option !== '' ? option : ((await $.env.get('TASK_PROGRESS_PAGE')) ?? '')
+  if (link.trim() === '') return 'off'
+  let server = pickPageServer((await $.tool.list()).map(t => t.name))
+  // A deferred server's tools may be missing from the list: ask for it by name.
+  if (server === undefined) {
+    const joined = await $.mcp.connect('claude-artifacts')
+    if (!joined.isConnected) return `failed: no artifacts server (${joined.message})`
+    server = joined.server
+  }
+  // db_get takes the artifact's id only, so a link is looked up once.
+  if (cache.page === undefined || cache.page.link !== link) {
+    const raw = pageSlug(link)
+    if (UUID.test(raw)) cache.page = { link, slug: raw }
+    else {
+      const got = await $.mcp.call(server, 'get_artifact', { slug: raw })
+      const slug = got.isError ? undefined : SLUG_FIELD.exec(textOf(got))?.[1]
+      if (slug === undefined)
+        return `failed: get_artifact on ${server} gave no id for ${raw}: ${textOf(got).slice(0, 200)}`
+      cache.page = { link, slug }
+    }
+  }
+  const page = cache.page
+  const { slug } = page
+  const path = pageDocPath(await $.session.id())
+  const write = (ifVersion: number | undefined) =>
+    $.mcp.call(server, 'db_write', {
+      slug,
+      ops: [{ op: 'set', path, data, ...(ifVersion === undefined ? {} : { ifVersion }) }],
+      ...(page.sharedLive === undefined ? {} : { shared_live: page.sharedLive }),
+    })
+  let wrote = await write((await read($, pageVersion))[path])
+  // A shared page takes writes only when they name how it is shared, as the
+  // refusal says; one that names no mode drops what was sent, since the page
+  // may have been unshared.
+  if (wrote.isError && /shared_live/.test(textOf(wrote))) {
+    page.sharedLive = SHARED_MODE.exec(textOf(wrote))?.[1]
+    wrote = await write((await read($, pageVersion))[path])
+  }
+  // A version this session doesn't know (a reload, or a first write over an
+  // earlier run's document): read the one stored and write once more.
+  if (wrote.isError) {
+    const got = await $.mcp.call(server, 'db_get', { slug, path })
+    wrote = await write(got.isError ? undefined : versionIn(textOf(got)))
+  }
+  const version = wrote.isError ? undefined : versionIn(textOf(wrote))
+  await update($, pageVersion, v => {
+    const { [path]: _, ...rest } = v
+    return version === undefined ? rest : { ...rest, [path]: version }
+  })
+  return wrote.isError
+    ? `failed: db_write on ${server} refused: ${textOf(wrote).slice(0, 200)}`
+    : `written to ${path} on ${server}`
+}
+
 const bump = (was: Activity | undefined, tool: string, at: number): Activity => ({
   tool,
   calls: (was?.calls ?? 0) + 1,
@@ -931,66 +991,10 @@ export const register: Register = (on, options) => {
   const livePageOption = typeof options.livePage === 'string' ? options.livePage : ''
   // The live page's writes, in order; its id once looked up; whether it is public.
   let pageWork: Promise<string> = Promise.resolve('off')
-  // sharedLive: the page's read mode, as a refusal named it; db_write must echo it.
-  let pageId: { link: string; slug: string; sharedLive?: string } | undefined
+  const pageCache: PageCache = {}
   // How the last page write went, as said on a call result.
   let reportedOutcome = 'off'
 
-  // Writes one update to the live page; answers how it went, in a few words.
-  const writePage = async ($: PageDollar, data: PageDoc): Promise<string> => {
-    const link = livePageOption !== '' ? livePageOption : ((await $.env.get('TASK_PROGRESS_PAGE')) ?? '')
-    if (link.trim() === '') return 'off'
-    let server = pickPageServer((await $.tool.list()).map(t => t.name))
-    // A deferred server's tools may be missing from the list: ask for it by name.
-    if (server === undefined) {
-      const joined = await $.mcp.connect('claude-artifacts')
-      if (!joined.isConnected) return `failed: no artifacts server (${joined.message})`
-      server = joined.server
-    }
-    // db_get takes the artifact's id only, so a link is looked up once.
-    if (pageId === undefined || pageId.link !== link) {
-      const raw = pageSlug(link)
-      if (UUID.test(raw)) pageId = { link, slug: raw }
-      else {
-        const got = await $.mcp.call(server, 'get_artifact', { slug: raw })
-        const slug = got.isError ? undefined : SLUG_FIELD.exec(textOf(got))?.[1]
-        if (slug === undefined)
-          return `failed: get_artifact on ${server} gave no id for ${raw}: ${textOf(got).slice(0, 200)}`
-        pageId = { link, slug }
-      }
-    }
-    const page = pageId
-    const { slug } = page
-    const path = pageDocPath(await $.session.id())
-    const write = (ifVersion: number | undefined) =>
-      $.mcp.call(server, 'db_write', {
-        slug,
-        ops: [{ op: 'set', path, data, ...(ifVersion === undefined ? {} : { ifVersion }) }],
-        ...(page.sharedLive === undefined ? {} : { shared_live: page.sharedLive }),
-      })
-    let wrote = await write((await read($, pageVersion))[path])
-    // A shared page takes writes only when they name how it is shared, as the
-    // refusal says; one that names no mode drops what was sent, since the page
-    // may have been unshared.
-    if (wrote.isError && /shared_live/.test(textOf(wrote))) {
-      page.sharedLive = SHARED_MODE.exec(textOf(wrote))?.[1]
-      wrote = await write((await read($, pageVersion))[path])
-    }
-    // A version this session doesn't know (a reload, or a first write over an
-    // earlier run's document): read the one stored and write once more.
-    if (wrote.isError) {
-      const got = await $.mcp.call(server, 'db_get', { slug, path })
-      wrote = await write(got.isError ? undefined : versionIn(textOf(got)))
-    }
-    const version = wrote.isError ? undefined : versionIn(textOf(wrote))
-    await update($, pageVersion, v => {
-      const { [path]: _, ...rest } = v
-      return version === undefined ? rest : { ...rest, [path]: version }
-    })
-    return wrote.isError
-      ? `failed: db_write on ${server} refused: ${textOf(wrote).slice(0, 200)}`
-      : `written to ${path} on ${server}`
-  }
 
   on('session.start', async ($, e, next) => {
     await $.command.register({
@@ -1119,7 +1123,7 @@ export const register: Register = (on, options) => {
       const data = pageDoc(applied.m, list, applied.ids, now)
       const work = (pageWork = pageWork.then(
         () =>
-          writePage($, data).catch(
+          writePage($, data, livePageOption, pageCache).catch(
             (err: unknown) => `failed: ${err instanceof Error ? err.message : String(err)}`,
           ),
         () => 'failed',
