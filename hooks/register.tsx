@@ -75,7 +75,8 @@ const stepPlaces = (text: string): number[] => {
   // For each line counted as a step by the server, whether it is one of the
   // list's own steps (true) or a line the mod wrote (false).
   const own: boolean[] = []
-  for (const raw of text.split('\n')) if (MARK_LINE.test(raw)) own.push(!AGENT_LINE.test(raw))
+  for (const raw of text.split('\n'))
+    if (MARK_LINE.test(raw)) own.push(!AGENT_LINE.test(raw) && !TITLE_ROW.test(raw))
   // The server's numbers of the list's own steps, in order.
   const places: number[] = []
   own.forEach((isOwn, i) => {
@@ -105,11 +106,12 @@ const checklistHow = (tool: string): string =>
 
 const checklistNudge = (tool: string) => `# Task progress in the checklist
 
-This is a project thread: its person follows progress on the thread's checklist card (${checklistHow(tool)}), not in a task list or pane, so keep progress there. The task-progress mod adds to each of your updates: a done/total summary on the header line and the first step, a "›" before each sub-step's text, and a "⤷" line for each subagent under the step it was spawned for. So:
+This is a project thread: its person follows progress on the thread's checklist card (${checklistHow(tool)}), not in a task list or pane, so keep progress there. The task-progress mod adds to each of your updates: a first row with the header, a done/total summary and a bar (the card drops the header line itself), an indent and a "›" before each sub-step's text, and a "⤷" line for each subagent under the step it was spawned for. So:
 - Mark the step you are on ✱ and update the checklist before you spawn subagents for it; they then show under it.
 - Break a large step into sub-steps on their own lines, indented two spaces under it, each with its own ✓, ✱ or ○.
 - Update the checklist again when a subagent reports, so the card shows it finished.
-- Leave the summary, the "›" marks and the "⤷" lines out of your own updates: the mod writes them.`
+- Start each update with a header line naming the task, then the steps.
+- Leave the title row, the summary, the indents, the "›" marks and the "⤷" lines out of your own updates: the mod writes them.`
 
 // ---- reading what the model wrote ------------------------------------------
 
@@ -242,13 +244,18 @@ const applyTodos = (m: Model, loop: string, todos: unknown, now: number): Model 
 // line possibly in bold (the step just finished).
 const STEP = /^(\s*)(?:\*\*)?\s*([✓✱○])\s+(.+?)\s*(?:\*\*)?\s*$/
 // What the mod adds, so that a list it rewrote reads as its writer wrote it.
-const SUMMARY = /\s+·\s+\d+\/\d+\s+·\s+\d+%$/
+const SUMMARY = /\s+·\s+\d+\/\d+\s+·\s+\d+%(?:\s+[▰▱]+)?$/
 const AGENT_MARK = '⤷'
-const AGENT_LINE = /^\s*(?:\*\*)?\s*[✓✱○✗]\s+⤷\s/
-// The card drops the header line and the indents, so the mod also writes the
-// summary onto the first step and a "›" per level before a sub-step's text.
+// The card drops the header line and trims the indents, so the mod writes the
+// header with its summary and a bar as a row of its own (the title row) and,
+// after a sub-step's mark, an indent of blank braille cells (U+2800, which no
+// trim removes) and a "›" per level.
+const INDENT = '⠀⠀'
+const AGENT_LINE = /^\s*(?:\*\*)?\s*[✓✱○✗]\s+[⠀\s]*⤷\s/
+const TITLE_ROW = /^\s*(?:\*\*)?\s*[✓✱○]\s+.+?\s+·\s+\d+\/\d+\s+·\s+\d+%\s+[▰▱]+\s*(?:\*\*)?\s*$/
+const BAR_CELLS = 5
 const DEPTH_MARK = '›'
-const DEPTH_PREFIX = /^(?:›\s*)+/
+const DEPTH_PREFIX = /^(?:[⠀›]\s*)+/
 // A step line in three parts: up to its text, the text, and the bold and space after.
 const STEP_PARTS = /^(\s*(?:\*\*)?\s*[✓✱○]\s+)(.+?)(\s*(?:\*\*)?\s*)$/
 
@@ -277,7 +284,8 @@ const ownText = (
   isFirst: boolean,
 ): { depth: number; text: string } => {
   const marks = DEPTH_PREFIX.exec(written)?.[0] ?? ''
-  const depth = Math.max(indentDepth, marks.replace(/\s/g, '').length)
+  const count = (c: string) => marks.split(c).length - 1
+  const depth = Math.max(indentDepth, count(DEPTH_MARK), Math.floor(count('⠀') / INDENT.length))
   let text = written.slice(marks.length)
   if (isFirst) text = text.replace(SUMMARY, '')
   return text.trim() === '' ? { depth: indentDepth, text: written } : { depth, text }
@@ -289,7 +297,7 @@ const parseChecklist = (text: string): Checklist => {
   let headerLine = -1
   const steps: Step[] = []
   lines.forEach((raw, line) => {
-    if (AGENT_LINE.test(raw)) return
+    if (AGENT_LINE.test(raw) || TITLE_ROW.test(raw)) return
     const match = STEP.exec(raw)
     if (match === null) {
       if (headerLine === -1 && raw.trim() !== '' && steps.length === 0) {
@@ -483,12 +491,23 @@ const renderChecklist = (m: Model, list: Checklist, ids: readonly string[]): str
     endsAt.set(end, [{ step, id: ids[i] }, ...(endsAt.get(end) ?? [])])
   })
 
-  const summary = ` · ${doneCount}/${count} · ${percent(all)}%`
+  const pct = percent(all)
+  const summary = ` · ${doneCount}/${count} · ${pct}%`
+  // The title row: the header as the card's first row, marked as the whole list
+  // stands. Without a header the summary goes on the first step instead.
+  const hasTitle = list.header !== ''
+  const running = mine.agents.some(a => a.status === 'running')
+  const allDone = count > 0 && doneCount === count && !running
+  const started = running || list.steps.some(s => s.status !== 'pending')
+  const titleMark = allDone ? '✓' : started ? '✱' : '○'
+  const filled = Math.max(0, Math.min(BAR_CELLS, Math.round((BAR_CELLS * pct) / 100)))
+  const bar = '▰'.repeat(filled) + '▱'.repeat(BAR_CELLS - filled)
+  const titleRow = `${titleMark} ${list.header}${summary} ${bar}`
   const stepAt = new Map(list.steps.map(step => [step.line, step]))
   const firstStep = list.steps[0]?.line
   const out: string[] = []
   list.lines.forEach((raw, line) => {
-    if (AGENT_LINE.test(raw)) return
+    if (AGENT_LINE.test(raw) || TITLE_ROW.test(raw)) return
     if (line === list.headerLine) {
       out.push(`${list.header}${summary}`)
       return
@@ -498,24 +517,28 @@ const renderChecklist = (m: Model, list: Checklist, ids: readonly string[]): str
       out.push(raw)
       return
     }
-    // The writer's line as written, with a "›" per level before its text and the
-    // summary on the first step, in place of any the mod wrote there before.
+    if (line === firstStep && hasTitle) out.push(titleRow)
+    // The writer's line as written, with an indent and a "›" per level before
+    // its text (and, with no title row, the summary on the first step), in place
+    // of any the mod wrote there before.
     const [, head = '', written = '', end = ''] = STEP_PARTS.exec(raw)!
     const own = ownText(written, 0, line === firstStep).text
-    const depth = step.depth > 0 ? `${DEPTH_MARK.repeat(step.depth)} ` : ''
-    const tail = line === firstStep ? summary : ''
+    const depth = step.depth > 0 ? `${INDENT.repeat(step.depth)}${DEPTH_MARK.repeat(step.depth)} ` : ''
+    const tail = line === firstStep && !hasTitle ? summary : ''
     out.push(`${head}${depth}${own}${tail}${end}`)
     for (const at of endsAt.get(line) ?? []) {
       const id = at.id
       if (id === undefined) continue
       const indent = '  '.repeat(at.step.depth + 1)
+      const blank = INDENT.repeat(at.step.depth + 1)
       for (const a of mine.agents
         .filter(a => a.parentTask === id)
         .sort((x, y) => x.startedAt - y.startedAt)) {
         // How it ended is the only sign of a failure, so it is never cut.
         const ended = a.status === 'failed' || a.status === 'stopped' ? ` (${a.status})` : ''
         out.push(
-          fit(`${indent}${AGENT_STEP[a.status]} ${AGENT_MARK} ${a.description}`, 60 - ended.length) + ended,
+          fit(`${indent}${AGENT_STEP[a.status]} ${blank}${AGENT_MARK} ${a.description}`, 60 - ended.length) +
+            ended,
         )
       }
     }
