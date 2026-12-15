@@ -259,7 +259,7 @@ const AGENT_MARK = '⤷'
 // trim removes) and a "›" per level.
 const INDENT = '⠀⠀'
 const AGENT_LINE = /^\s*(?:\*\*)?\s*[✓✱○✗]\s+[⠀\s]*⤷\s/
-const TITLE_ROW = /^\s*(?:\*\*)?\s*[✓✱○]\s+.+?\s+·\s+\d+\/\d+\s+·\s+\d+%\s+(?:[▰▱]|🟩|⬜)+\s*(?:\*\*)?\s*$/
+const TITLE_ROW = /^\s*(?:\*\*)?\s*[✓✱○]\s+.+?\s+·\s+\d+\/\d+\s+·\s+\d+%\s+(?:[▰▱]|🟩|⬜)+(?:\s+·\s+v\d+\.\d+\.\d+\s+·\s+page\s.*)?\s*(?:\*\*)?\s*$/
 // The checklist bar is colored emoji squares, since the card shows plain text
 // and can't color characters; the old ▰▱ bar is still read as the mod's own.
 const BAR_DONE = '🟩'
@@ -800,6 +800,17 @@ async function diag($: Pick<EngineInterface, 'fs' | 'clock'>, text: string): Pro
 
 const DIAG_FILE = 'task-progress-livepage.log'
 
+// The title row with the build and the page's outcome after it.
+const tagTitleRow = (text: string, note: string): string => {
+  const short = note.replace(/^task-progress live page: /, '').slice(0, 80)
+  return text
+    .split('\n')
+    .map(line => (TITLE_ROW.test(line) ? `${line} · v${BUILD} · page ${short}` : line))
+    .join('\n')
+}
+
+const BUILD = '0.3.4'
+
 const bump = (was: Activity | undefined, tool: string, at: number): Activity => ({
   tool,
   calls: (was?.calls ?? 0) + 1,
@@ -1147,7 +1158,17 @@ export const register: Register = (on, options) => {
       if (outcome !== reportedOutcome) pageNote = `task-progress live page: ${outcome}`
       reportedOutcome = outcome
     }
-    const ran = await next(rewritten)
+    // With a live page set, the title row says which build wrote it and how the
+    // page write went, so a page that stays empty says why on the card itself.
+    const field2 = field
+    const tagged =
+      reportedOutcome !== '' && !reportedOutcome.startsWith('off')
+        ? ({
+            ...rewritten,
+            [field2]: tagTitleRow(String((rewritten as Record<string, unknown>)[field2]), reportedOutcome),
+          } as typeof rewritten)
+        : rewritten
+    const ran = await next(tagged)
     await diag($, `card sent: ${ran.deny !== undefined ? 'denied' : ran.isError === true ? 'error' : 'ok'}`)
     if (ran.deny !== undefined || ran.isError === true) return ran
     try {

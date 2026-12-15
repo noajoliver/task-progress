@@ -1030,7 +1030,10 @@ test('a page write that fails leaves the card as it went', { options: { livePage
   const ran = await $.tool.call(card('Job\n\n✓ One\n○ Two'))
   await settle()
   expect(ran.isError).not.toBe(true)
-  expect(sent).toEqual([`Job · 1/2 · 50%\n\n✱ Job · 1/2 · 50% 🟩🟩🟩⬜⬜\n✓ ${I}› One\n○ ${I}› Two`])
+  // The card goes out, its title row saying the build and why the page failed.
+  expect(sent).toHaveLength(1)
+  expect(sent[0]).toMatch(/^Job · 1\/2 · 50%\n\n✱ Job · 1\/2 · 50% 🟩🟩🟩⬜⬜ · v\d+\.\d+\.\d+ · page failed: .+\n✓ /)
+  expect(sent[0]!.endsWith(`\n✓ ${I}› One\n○ ${I}› Two`)).toBe(true)
 })
 
 test('a start_new with no steps yet empties the live page too', { options: { livePage: PAGE_ID } }, async ($, on) => {
