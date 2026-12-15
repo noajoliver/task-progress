@@ -60,8 +60,9 @@ const pctOf=d=>Math.max(0,Math.min(100,Number(d.pct)||0));
 // link's #name holds letters, digits and hyphens only.
 const keyOf=d=>{const id=d.project&&typeof d.project.id==='string'?d.project.id:'';return /^chan_[A-Za-z0-9]+$/.test(id)?id:''};
 const viewOf=key=>key?'p-'+key.slice(5):'no-project';
-// A thread's own view: #t- and its document's id, with any other character as a hyphen.
-const threadView=id=>'t-'+String(id).replace(/[^A-Za-z0-9-]/g,'-');
+// A thread's own view: #t- and its document's id, each character but a letter
+// or digit written as -<hex code>-, so two ids never share a view.
+const threadView=id=>'t-'+String(id).replace(/[^A-Za-z0-9]/g,c=>'-'+c.codePointAt(0).toString(16)+'-');
 const card=(d,id,tag)=>{
   const steps=Array.isArray(d.steps)?d.steps:[];
   const pct=pctOf(d);
