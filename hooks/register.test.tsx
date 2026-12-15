@@ -372,7 +372,7 @@ test('the card gets in its row text what it drops: depth, bold kept, and how an 
   await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
   await $.tool.call(card('Job\n\n✱ Build\n  ✱ Part\n    ○ Piece\n**✓ Done**'))
   expect(sent[0]).toBe(
-    `Job · 1/2 · 50%\n\n✱ Job · 1/2 · 50% ▰▰▰▱▱\n✱ ${I}› Build\n  ✱ ${I}${I}›› Part\n    ○ ${I}${I}${I}››› Piece\n**✓ ${I}› Done**`,
+    `Job · 1/2 · 50%\n\n✱ Job · 1/2 · 50% 🟩🟩🟩⬜⬜\n✱ ${I}› Build\n  ✱ ${I}${I}›› Part\n    ○ ${I}${I}${I}››› Piece\n**✓ ${I}› Done**`,
   )
   await $.agent.spawn(SPAWN)
   await $.agent.report({
@@ -385,7 +385,7 @@ test('the card gets in its row text what it drops: depth, bold kept, and how an 
   // The card read back as the mod wrote it gives the same card.
   await $.tool.call(card(sent[0]!))
   expect(sent[1]).toBe(
-    `Job · 1/2 · 75%\n\n✱ Job · 1/2 · 75% ▰▰▰▰▱\n✱ ${I}› Build\n  ✱ ${I}${I}›› Part\n    ○ ${I}${I}${I}››› Piece\n    ✓ ${I}${I}${I}⤷ Helper (stopped)\n**✓ ${I}› Done**`,
+    `Job · 1/2 · 75%\n\n✱ Job · 1/2 · 75% 🟩🟩🟩🟩⬜\n✱ ${I}› Build\n  ✱ ${I}${I}›› Part\n    ○ ${I}${I}${I}››› Piece\n    ✓ ${I}${I}${I}⤷ Helper (stopped)\n**✓ ${I}› Done**`,
   )
   expect(sent[1]).not.toContain('›› ››')
 })
@@ -397,7 +397,7 @@ test('the card keeps the writer’s inline bold, reads depth from › when flat,
   // Flat, as the card shows it: the › marks carry the depth.
   await $.tool.call(card('Job\n\n✱ Write **the** tokenizer\n✓ › Numbers\n✱ › Strings'))
   expect(sent[0]).toBe(
-    `Job · 1/2 · 50%\n\n✱ Job · 1/2 · 50% ▰▰▰▱▱\n✱ ${I}› Write **the** tokenizer\n✓ ${I}${I}›› Numbers\n✱ ${I}${I}›› Strings`,
+    `Job · 1/2 · 50%\n\n✱ Job · 1/2 · 50% 🟩🟩🟩⬜⬜\n✱ ${I}› Write **the** tokenizer\n✓ ${I}${I}›› Numbers\n✱ ${I}${I}›› Strings`,
   )
   await $.agent.spawn({ ...SPAWN, description: 'A helper with a description long enough to be cut on the card' })
   await $.agent.report({
@@ -419,7 +419,7 @@ test('a checklist update gets its summary and the agents under their steps', asy
   await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
   await $.tool.call(card('Build the parser\n\n✓ Read the spec\n✱ Write the tokenizer\n○ Ship it'))
   expect(sent[0]).toBe(
-    `Build the parser · 1/3 · 33%\n\n✱ Build the parser · 1/3 · 33% ▰▰▱▱▱\n✓ ${I}› Read the spec\n✱ ${I}› Write the tokenizer\n○ ${I}› Ship it`,
+    `Build the parser · 1/3 · 33%\n\n✱ Build the parser · 1/3 · 33% 🟩🟩⬜⬜⬜\n✓ ${I}› Read the spec\n✱ ${I}› Write the tokenizer\n○ ${I}› Ship it`,
   )
 
   // An agent spawned now nests under the step in progress, after its sub-steps.
@@ -431,7 +431,7 @@ test('a checklist update gets its summary and the agents under their steps', asy
     [
       'Build the parser · 2/4 · 44%',
       '',
-      '✱ Build the parser · 2/4 · 44% ▰▰▱▱▱',
+      '✱ Build the parser · 2/4 · 44% 🟩🟩⬜⬜⬜',
       `✓ ${I}› Read the spec`,
       `✱ ${I}› Write the tokenizer`,
       `  ✓ ${I}${I}›› Numbers`,
@@ -454,9 +454,13 @@ test('a checklist update gets its summary and the agents under their steps', asy
   expect(sent[2]).toBe(
     sent[1]!
       .replaceAll('2/4 · 44%', '2/4 · 56%')
-      .replace('▰▰▱▱▱', '▰▰▰▱▱')
+      .replace('🟩🟩⬜⬜⬜', '🟩🟩🟩⬜⬜')
       .replace(`  ✱ ${I}${I}⤷ Helper`, `  ✓ ${I}${I}⤷ Helper (failed)`),
   )
+
+  // A card an older version wrote, with the ▰▱ bar, still reads as the mod's.
+  await $.tool.call(card(sent[2]!.replace('🟩🟩🟩⬜⬜', '▰▰▰▱▱')))
+  expect(sent[3]).toBe(sent[2])
 
   // The pane draws the same steps.
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
@@ -470,9 +474,9 @@ test('the title row is done once every step is and no agent runs; with no header
   engine(on, sent)
   await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
   await $.tool.call(card('Job\n\n✓ One\n✓ Two'))
-  expect(sent[0]).toBe(`Job · 2/2 · 100%\n\n✓ Job · 2/2 · 100% ▰▰▰▰▰\n✓ ${I}› One\n✓ ${I}› Two`)
+  expect(sent[0]).toBe(`Job · 2/2 · 100%\n\n✓ Job · 2/2 · 100% 🟩🟩🟩🟩🟩\n✓ ${I}› One\n✓ ${I}› Two`)
   await $.tool.call(card('Job\n\n○ One\n○ Two'))
-  expect(sent[1]).toBe(`Job · 0/2 · 0%\n\n○ Job · 0/2 · 0% ▱▱▱▱▱\n○ ${I}› One\n○ ${I}› Two`)
+  expect(sent[1]).toBe(`Job · 0/2 · 0%\n\n○ Job · 0/2 · 0% ⬜⬜⬜⬜⬜\n○ ${I}› One\n○ ${I}› Two`)
   // The card read back as the mod wrote it gives the same card.
   await $.tool.call(card(sent[0]!))
   expect(sent[2]).toBe(sent[0])
@@ -494,7 +498,7 @@ test('a checklist with a new header starts a new list', async ($, on) => {
     text: 'x',
   })
   await $.tool.call(card('Second job\n\n✱ Two'))
-  expect(sent[1]).toBe(`Second job · 0/1 · 0%\n\n✱ Second job · 0/1 · 0% ▱▱▱▱▱\n✱ ${I}› Two`)
+  expect(sent[1]).toBe(`Second job · 0/1 · 0%\n\n✱ Second job · 0/1 · 0% ⬜⬜⬜⬜⬜\n✱ ${I}› Two`)
 
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
   expect(await ui.find({ type: 'Text', text: /One/ })).toBeUndefined()
@@ -519,8 +523,8 @@ test('a checklist sent the older way, through send_message, still gets its summa
   await $.agent.spawn(SPAWN)
   await $.tool.call(legacyCard('Job\n\n✓ One\n✱ Two'))
   expect(sent).toEqual([
-    `Job · 1/2 · 50%\n\n✱ Job · 1/2 · 50% ▰▰▰▱▱\n✓ ${I}› One\n✱ ${I}› Two`,
-    `Job · 1/2 · 50%\n\n✱ Job · 1/2 · 50% ▰▰▰▱▱\n✓ ${I}› One\n✱ ${I}› Two\n  ✱ ${I}${I}⤷ Helper`,
+    `Job · 1/2 · 50%\n\n✱ Job · 1/2 · 50% 🟩🟩🟩⬜⬜\n✓ ${I}› One\n✱ ${I}› Two`,
+    `Job · 1/2 · 50%\n\n✱ Job · 1/2 · 50% 🟩🟩🟩⬜⬜\n✓ ${I}› One\n✱ ${I}› Two\n  ✱ ${I}${I}⤷ Helper`,
   ])
 })
 
@@ -539,7 +543,7 @@ test("a worker keeps pointing at its step when the mod adds agent lines above it
     ],
   })
   const last = calls.at(-1)!
-  expect(last.text).toBe(`Job · 0/2 · 0%\n\n✱ Job · 0/2 · 0% ▱▱▱▱▱\n✱ ${I}› A\n  ✱ ${I}${I}⤷ Helper\n○ ${I}› B`)
+  expect(last.text).toBe(`Job · 0/2 · 0%\n\n✱ Job · 0/2 · 0% ⬜⬜⬜⬜⬜\n✱ ${I}› A\n  ✱ ${I}${I}⤷ Helper\n○ ${I}› B`)
   // The title row and the agent line both move the steps down.
   expect(last.workers).toEqual([
     { step: 2, names: ['first'] },
@@ -570,7 +574,7 @@ test('start_new starts a new list even when the header is the same', async ($, o
     text: 'x',
   })
   await $.tool.call({ ...card('Progress\n\n○ Tests'), start_new: true })
-  expect(sent.at(-1)).toBe(`Progress · 0/1 · 0%\n\n○ Progress · 0/1 · 0% ▱▱▱▱▱\n○ ${I}› Tests`)
+  expect(sent.at(-1)).toBe(`Progress · 0/1 · 0%\n\n○ Progress · 0/1 · 0% ⬜⬜⬜⬜⬜\n○ ${I}› Tests`)
 })
 
 test('start_new with no steps yet still ends the old list', async ($, on) => {
@@ -589,7 +593,7 @@ test('start_new with no steps yet still ends the old list', async ($, on) => {
   await $.tool.call({ ...card('Progress'), start_new: true })
   expect(sent.at(-1)).toBe('Progress')
   await $.tool.call(card('Progress\n\n○ Tests'))
-  expect(sent.at(-1)).toBe(`Progress · 0/1 · 0%\n\n○ Progress · 0/1 · 0% ▱▱▱▱▱\n○ ${I}› Tests`)
+  expect(sent.at(-1)).toBe(`Progress · 0/1 · 0%\n\n○ Progress · 0/1 · 0% ⬜⬜⬜⬜⬜\n○ ${I}› Tests`)
 })
 
 test("the checklist tool is known by its name's end, whatever the server's prefix", async ($, on) => {
@@ -597,7 +601,7 @@ test("the checklist tool is known by its name's end, whatever the server's prefi
   engine(on, sent)
   await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
   await $.tool.call({ tool: 'mcp__other__update_progress_checklist', text: 'Job\n\n✓ One\n○ Two' })
-  expect(sent).toEqual([`Job · 1/2 · 50%\n\n✱ Job · 1/2 · 50% ▰▰▰▱▱\n✓ ${I}› One\n○ ${I}› Two`])
+  expect(sent).toEqual([`Job · 1/2 · 50%\n\n✱ Job · 1/2 · 50% 🟩🟩🟩⬜⬜\n✓ ${I}› One\n○ ${I}› Two`])
 })
 
 test('with the checklist option off, updates go as written', { options: { checklist: false } }, async ($, on) => {
@@ -640,7 +644,7 @@ test('in a thread with both, an agent goes under the checklist step, not a task-
   await $.tool.call({ tool: 'TaskUpdate', taskId: '1', status: 'in_progress' })
   await $.agent.spawn(SPAWN)
   await $.tool.call(card('Job\n\n✱ Build'))
-  expect(sent.at(-1)).toBe(`Job · 0/1 · 0%\n\n✱ Job · 0/1 · 0% ▱▱▱▱▱\n✱ ${I}› Build\n  ✱ ${I}${I}⤷ Helper`)
+  expect(sent.at(-1)).toBe(`Job · 0/1 · 0%\n\n✱ Job · 0/1 · 0% ⬜⬜⬜⬜⬜\n✱ ${I}› Build\n  ✱ ${I}${I}⤷ Helper`)
 })
 
 test(
@@ -661,7 +665,7 @@ test('a step that left the list does not hand its agents to a new step', async (
   await $.agent.spawn(SPAWN)
   await $.tool.call(card('Job\n\n✓ A'))
   await $.tool.call(card('Job\n\n✓ A\n✱ C'))
-  expect(sent[2]).toBe(`Job · 1/2 · 50%\n\n✱ Job · 1/2 · 50% ▰▰▰▱▱\n✓ ${I}› A\n✱ ${I}› C`)
+  expect(sent[2]).toBe(`Job · 1/2 · 50%\n\n✱ Job · 1/2 · 50% 🟩🟩🟩⬜⬜\n✓ ${I}› A\n✱ ${I}› C`)
 })
 
 test('a step keeps its agents when only its bold or spacing changes', async ($, on) => {
@@ -673,7 +677,7 @@ test('a step keeps its agents when only its bold or spacing changes', async ($, 
   await $.tool.call(card('**Job**\n\n✓ **Write the tokenizer**'))
   await $.tool.call(card('Job\n\n✓ Write the tokenizer'))
   // The title row stays in progress while an agent runs.
-  expect(sent[2]).toBe(`Job · 1/1 · 100%\n\n✱ Job · 1/1 · 100% ▰▰▰▰▰\n✓ ${I}› Write the tokenizer\n  ✱ ${I}${I}⤷ Helper`)
+  expect(sent[2]).toBe(`Job · 1/1 · 100%\n\n✱ Job · 1/1 · 100% 🟩🟩🟩🟩🟩\n✓ ${I}› Write the tokenizer\n  ✱ ${I}${I}⤷ Helper`)
 })
 
 test("a subagent's checklist leaves the main conversation's alone", async ($, on) => {
@@ -684,7 +688,7 @@ test("a subagent's checklist leaves the main conversation's alone", async ($, on
   await $.agent.spawn(SPAWN)
   await $.tool.call({ ...card('Side job\n\n✱ Look'), agentId: 'agent-1' })
   await $.tool.call(card('Job\n\n✱ Step'))
-  expect(sent[2]).toBe(`Job · 0/1 · 0%\n\n✱ Job · 0/1 · 0% ▱▱▱▱▱\n✱ ${I}› Step\n  ✱ ${I}${I}⤷ Helper`)
+  expect(sent[2]).toBe(`Job · 0/1 · 0%\n\n✱ Job · 0/1 · 0% ⬜⬜⬜⬜⬜\n✱ ${I}› Step\n  ✱ ${I}${I}⤷ Helper`)
 })
 
 test('a deferred task list keeps the task-list nudge beside send_message alone', async ($, on) => {
@@ -709,7 +713,7 @@ test("an agent's own tasks count on the card, and go with it when the list chang
   await $.tool.call({ tool: 'TaskUpdate', taskId: '1', status: 'completed', agentId: 'agent-1' })
   await $.tool.call(card('First job\n\n✱ Step'))
   // The step is as far as its agent, whose one task is done.
-  expect(sent[1]).toBe(`First job · 0/1 · 100%\n\n✱ First job · 0/1 · 100% ▰▰▰▰▰\n✱ ${I}› Step\n  ✱ ${I}${I}⤷ Helper`)
+  expect(sent[1]).toBe(`First job · 0/1 · 100%\n\n✱ First job · 0/1 · 100% 🟩🟩🟩🟩🟩\n✱ ${I}› Step\n  ✱ ${I}${I}⤷ Helper`)
 
   await $.agent.report({
     agentId: 'agent-1',

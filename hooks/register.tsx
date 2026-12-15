@@ -244,7 +244,7 @@ const applyTodos = (m: Model, loop: string, todos: unknown, now: number): Model 
 // line possibly in bold (the step just finished).
 const STEP = /^(\s*)(?:\*\*)?\s*([✓✱○])\s+(.+?)\s*(?:\*\*)?\s*$/
 // What the mod adds, so that a list it rewrote reads as its writer wrote it.
-const SUMMARY = /\s+·\s+\d+\/\d+\s+·\s+\d+%(?:\s+[▰▱]+)?$/
+const SUMMARY = /\s+·\s+\d+\/\d+\s+·\s+\d+%(?:\s+(?:[▰▱]|🟩|⬜)+)?$/
 const AGENT_MARK = '⤷'
 // The card drops the header line and trims the indents, so the mod writes the
 // header with its summary and a bar as a row of its own (the title row) and,
@@ -252,7 +252,11 @@ const AGENT_MARK = '⤷'
 // trim removes) and a "›" per level.
 const INDENT = '⠀⠀'
 const AGENT_LINE = /^\s*(?:\*\*)?\s*[✓✱○✗]\s+[⠀\s]*⤷\s/
-const TITLE_ROW = /^\s*(?:\*\*)?\s*[✓✱○]\s+.+?\s+·\s+\d+\/\d+\s+·\s+\d+%\s+[▰▱]+\s*(?:\*\*)?\s*$/
+const TITLE_ROW = /^\s*(?:\*\*)?\s*[✓✱○]\s+.+?\s+·\s+\d+\/\d+\s+·\s+\d+%\s+(?:[▰▱]|🟩|⬜)+\s*(?:\*\*)?\s*$/
+// The checklist bar is colored emoji squares, since the card shows plain text
+// and can't color characters; the old ▰▱ bar is still read as the mod's own.
+const BAR_DONE = '🟩'
+const BAR_LEFT = '⬜'
 const BAR_CELLS = 5
 const DEPTH_MARK = '›'
 const DEPTH_PREFIX = /^(?:[⠀›]\s*)+/
@@ -512,7 +516,7 @@ const renderChecklist = (m: Model, list: Checklist, ids: readonly string[]): str
   const started = running || list.steps.some(s => s.status !== 'pending')
   const titleMark = allDone ? '✓' : started ? '✱' : '○'
   const filled = Math.max(0, Math.min(BAR_CELLS, Math.round((BAR_CELLS * pct) / 100)))
-  const bar = '▰'.repeat(filled) + '▱'.repeat(BAR_CELLS - filled)
+  const bar = BAR_DONE.repeat(filled) + BAR_LEFT.repeat(BAR_CELLS - filled)
   const titleRow = `${titleMark} ${list.header}${summary} ${bar}`
   const stepAt = new Map(list.steps.map(step => [step.line, step]))
   const firstStep = list.steps[0]?.line
