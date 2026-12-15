@@ -104,14 +104,14 @@ const remapWorkers = (workers: unknown, sentText: string, renderedText: string):
 const checklistHow = (tool: string): string =>
   tool === LEGACY_CHECKLIST_TOOL ? `${tool} with live_status "update"` : tool
 
-const checklistNudge = (tool: string) => `# Task progress in the checklist
+const checklistNudge = (tool: string, stepFigures = false) => `# Task progress in the checklist
 
 This is a project thread: its person follows progress on the thread's checklist card (${checklistHow(tool)}), not in a task list or pane, so keep progress there. The task-progress mod adds to each of your updates: a first row with the header, a done/total summary and a bar (the card drops the header line itself), an indent and a "›" per level before each step's text, nesting the steps under that first row, and a "⤷" line for each subagent under the step it was spawned for. So:
 - Mark the step you are on ✱ and update the checklist before you spawn subagents for it; they then show under it.
 - Break a large step into sub-steps on their own lines, indented two spaces under it, each with its own ✓, ✱ or ○.
 - Update the checklist again when a subagent reports, so the card shows it finished.
 - Start each update with a header line naming the task, then the steps.
-- Leave the title row, the summary, the indents, the "›" marks and the "⤷" lines out of your own updates: the mod writes them.`
+- Leave the title row, the summary,${stepFigures ? ' the "· done/total · N%" count after a step that has parts,' : ''} the indents, the "›" marks and the "⤷" lines out of your own updates: the mod writes them.`
 
 // ---- reading what the model wrote ------------------------------------------
 
@@ -245,6 +245,8 @@ const applyTodos = (m: Model, loop: string, todos: unknown, now: number): Model 
 const STEP = /^(\s*)(?:\*\*)?\s*([✓✱○])\s+(.+?)\s*(?:\*\*)?\s*$/
 // What the mod adds, so that a list it rewrote reads as its writer wrote it.
 const SUMMARY = /\s+·\s+\d+\/\d+\s+·\s+\d+%(?:\s+(?:[▰▱]|🟩|⬜)+)?$/
+// The count a step with parts of its own carries (subtaskProgress): no bar.
+const STEP_FIGURE = /\s+·\s+\d+\/\d+\s+·\s+\d+%$/
 const AGENT_MARK = '⤷'
 // The card drops the header line and trims the indents, so the mod writes the
 // header with its summary and a bar as a row of its own (the title row) and,
@@ -289,6 +291,7 @@ const ownText = (
   indentDepth: number,
   isFirst: boolean,
   titled = false,
+  stepFigures = false,
 ): { depth: number; text: string } => {
   const marks = DEPTH_PREFIX.exec(written)?.[0] ?? ''
   const count = (c: string) => marks.split(c).length - 1
@@ -296,10 +299,13 @@ const ownText = (
   const depth = Math.max(indentDepth, titled ? marked - 1 : marked)
   let text = written.slice(marks.length)
   if (isFirst) text = text.replace(SUMMARY, '')
+  // With subtaskProgress the mod writes a step's count of its parts; without it,
+  // a count at the end of a step is the writer's own and stays.
+  else if (stepFigures) text = text.replace(STEP_FIGURE, '')
   return text.trim() === '' ? { depth: indentDepth, text: written } : { depth, text }
 }
 
-const parseChecklist = (text: string): Checklist => {
+const parseChecklist = (text: string, stepFigures = false): Checklist => {
   const lines = text.split('\n')
   let header = ''
   let headerLine = -1
@@ -321,6 +327,7 @@ const parseChecklist = (text: string): Checklist => {
       Math.floor(indent.replace(/\t/g, '  ').length / 2),
       steps.length === 0,
       titled,
+      stepFigures,
     )
     steps.push({
       line,
@@ -474,9 +481,23 @@ const AGENT_STEP: Record<AgentNode['status'], string> = {
 // under each step the agents spawned for it. The writer's own lines stay as written,
 // but for a "›" per level and the summary on the first step.
 // ids: the steps' ids, in order, as applyChecklist gave them.
-const renderChecklist = (m: Model, list: Checklist, ids: readonly string[]): string => {
+// stepFigures (subtaskProgress): an open step with sub-steps or agents of its
+// own also gets their count and percentage.
+const renderChecklist = (
+  m: Model,
+  list: Checklist,
+  ids: readonly string[],
+  stepFigures = false,
+): string => {
   const mine = subtree(m, ids)
-  const all = buildTree(mine).map(measure).reduce(plus, ZERO)
+  const roots = buildTree(mine)
+  const all = roots.map(measure).reduce(plus, ZERO)
+  const nodeOf = new Map<string, Node>()
+  const index = (n: Node) => {
+    if (n.kind === 'task') nodeOf.set(n.task.id, n)
+    n.children.forEach(index)
+  }
+  roots.forEach(index)
   // The count is of the steps with no sub-steps, as the card lists them; a step
   // under a finished one is finished too. The percentage weighs the agents in.
   let count = 0
@@ -541,12 +562,23 @@ const renderChecklist = (m: Model, list: Checklist, ids: readonly string[]): str
     // its text (and, with no title row, the summary on the first step), in place
     // of any the mod wrote there before.
     const [, head = '', written = '', end = ''] = STEP_PARTS.exec(raw)!
-    const own = ownText(written, 0, line === firstStep).text
+    const own = ownText(written, 0, line === firstStep, false, stepFigures).text
     // Under a title row every step sits one level in, so the steps read as its parts.
     const level = step.depth + nest
     const depth = level > 0 ? `${INDENT.repeat(level)}${DEPTH_MARK.repeat(level)} ` : ''
+    const i = list.steps.indexOf(step)
+    const node = ids[i] === undefined ? undefined : nodeOf.get(ids[i]!)
+    // A finished step is struck through on the card, so it goes without numbers.
+    // With no title row the first step carries the list's summary instead: two
+    // counts side by side could not be told apart.
     const tail = line === firstStep && !hasTitle ? summary : ''
-    out.push(`${head}${depth}${own}${tail}${end}`)
+    const parts =
+      stepFigures && tail === '' && node !== undefined && !closed[i] ? units(node) : undefined
+    const figures =
+      parts !== undefined && parts.total > 0
+        ? ` · ${parts.done}/${parts.total} · ${percent(measure(node!))}%`
+        : ''
+    out.push(`${head}${depth}${own}${figures}${tail}${end}`)
     for (const at of endsAt.get(line) ?? []) {
       const id = at.id
       if (id === undefined) continue
@@ -710,6 +742,28 @@ const measure = (n: Node): Measure => {
   return below
 }
 
+// The parts beneath a node, as a step's count on the card: every task with no
+// sub-tasks (agents under it or not), and every agent as one part, whatever
+// tasks of its own it made, done once it ended. A completed task closes all
+// beneath it. The node itself is not one of its parts, and a node with nothing
+// beneath it has none.
+type Units = { done: number; total: number }
+const units = (n: Node): Units => {
+  const add = (a: Units, b: Units): Units => ({ done: a.done + b.done, total: a.total + b.total })
+  const below = (c: Node, shut: boolean): Units =>
+    c.children.map(k => leaves(k, shut)).reduce(add, { done: 0, total: 0 })
+  const leaves = (c: Node, closed: boolean): Units => {
+    if (c.kind === 'agent') return { done: closed || c.agent.status !== 'running' ? 1 : 0, total: 1 }
+    const shut = closed || c.task.status === 'completed'
+    // An agent beneath a task does not make it a parent: the task is still a part.
+    const own = c.children.some(k => k.kind === 'task') ? { done: 0, total: 0 } : { done: shut ? 1 : 0, total: 1 }
+    return add(own, below(c, shut))
+  }
+  if (n.children.length === 0) return { done: 0, total: 0 }
+  if (n.kind === 'agent') return leaves(n, false)
+  return below(n, n.task.status === 'completed')
+}
+
 type Row = { depth: number; node: Node; m: Measure }
 
 const flatten = (nodes: Node[], depth: number, hide: boolean, out: Row[]): void => {
@@ -748,6 +802,7 @@ export const register: Register = (on, options) => {
   const band = flag('band', true)
   const activity = flag('activity', true)
   const card = flag('checklist', true)
+  const stepFigures = flag('subtaskProgress', true)
 
   on('session.start', async ($, e, next) => {
     await $.command.register({
@@ -802,7 +857,7 @@ export const register: Register = (on, options) => {
       const isChecklist =
         tool !== undefined && (tool === KNOWN_CHECKLIST_TOOL || !hasTaskList)
       if (isChecklist && !card) return { sections }
-      const text = isChecklist ? checklistNudge(tool) : NUDGE
+      const text = isChecklist ? checklistNudge(tool, stepFigures) : NUDGE
 
       return {
         sections: [...sections, { id: 'task-progress:nudge', text, scope: 'session' }],
@@ -836,7 +891,7 @@ export const register: Register = (on, options) => {
     const field = card ? checklistField(call) : undefined
     if (field === undefined) return next(e)
     const sentText = String(call[field])
-    const list = parseChecklist(sentText)
+    const list = parseChecklist(sentText, stepFigures)
     // A start_new with no steps yet still ends the old list, so its agents do not
     // come back under the next update's steps. Its text goes as written.
     const startNew = call.start_new === true
@@ -849,7 +904,7 @@ export const register: Register = (on, options) => {
       if (list.steps.length === 0) {
         prepared = { applied, now, rewritten: e }
       } else {
-        const text = renderChecklist(applied.m, list, applied.ids)
+        const text = renderChecklist(applied.m, list, applied.ids, stepFigures)
         const rewritten: Record<string, unknown> = { ...call, [field]: text }
         if (field === 'text' && 'workers' in call)
           rewritten.workers = remapWorkers(call.workers, sentText, text)

@@ -366,7 +366,7 @@ test('Clear asks once more before it forgets the tree', async ($, on) => {
   await ui.unmount()
 })
 
-test('the card gets in its row text what it drops: depth, bold kept, and how an agent ended', async ($, on) => {
+test('the card gets in its row text what it drops: depth, bold kept, and how an agent ended', { options: { subtaskProgress: false } }, async ($, on) => {
   const sent: string[] = []
   engine(on, sent)
   await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
@@ -390,7 +390,7 @@ test('the card gets in its row text what it drops: depth, bold kept, and how an 
   expect(sent[1]).not.toContain('›› ››')
 })
 
-test('the card keeps the writer’s inline bold, reads depth from › when flat, and never cuts how an agent ended', async ($, on) => {
+test('the card keeps the writer’s inline bold, reads depth from › when flat, and never cuts how an agent ended', { options: { subtaskProgress: false } }, async ($, on) => {
   const sent: string[] = []
   engine(on, sent)
   await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
@@ -433,7 +433,7 @@ test('a checklist update gets its summary and the agents under their steps', asy
       '',
       '✱ Build the parser · 2/4 · 44% 🟩🟩⬜⬜⬜',
       `✓ ${I}› Read the spec`,
-      `✱ ${I}› Write the tokenizer`,
+      `✱ ${I}› Write the tokenizer · 1/3 · 33%`,
       `  ✓ ${I}${I}›› Numbers`,
       `  ✱ ${I}${I}›› Strings`,
       `  ✱ ${I}${I}⤷ Helper`,
@@ -455,6 +455,7 @@ test('a checklist update gets its summary and the agents under their steps', asy
     sent[1]!
       .replaceAll('2/4 · 44%', '2/4 · 56%')
       .replace('🟩🟩⬜⬜⬜', '🟩🟩🟩⬜⬜')
+      .replace('Write the tokenizer · 1/3 · 33%', 'Write the tokenizer · 2/3 · 67%')
       .replace(`  ✱ ${I}${I}⤷ Helper`, `  ✓ ${I}${I}⤷ Helper (failed)`),
   )
 
@@ -484,6 +485,126 @@ test('the title row is done once every step is and no agent runs; with no header
   await $.tool.call({ ...card('✓ One\n✱ Two'), start_new: true })
   expect(sent[3]).toBe('✓ One · 1/2 · 50%\n✱ Two')
 })
+
+test(
+  'with subtaskProgress, an open step with parts gets their count, three levels deep, and loses it once done',
+  { options: { subtaskProgress: true } },
+  async ($, on) => {
+    const sent: string[] = []
+    engine(on, sent)
+    await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+    const list = 'Job\n\n✱ Build\n  ✓ Part A\n  ✱ Part B\n    ✓ Piece 1\n    ○ Piece 2\n○ Ship'
+    await $.tool.call(card(list))
+    expect(sent[0]).toBe(
+      [
+        'Job · 2/4 · 38%',
+        '',
+        '✱ Job · 2/4 · 38% 🟩🟩⬜⬜⬜',
+        `✱ ${I}› Build · 2/3 · 75%`,
+        `  ✓ ${I}${I}›› Part A`,
+        `  ✱ ${I}${I}›› Part B · 1/2 · 50%`,
+        `    ✓ ${I}${I}${I}››› Piece 1`,
+        `    ○ ${I}${I}${I}››› Piece 2`,
+        `○ ${I}› Ship`,
+      ].join('\n'),
+    )
+
+    // An agent counts as a part of the step it was spawned under, and of every
+    // step above it. The card read back as the mod wrote it is read as written.
+    await $.agent.spawn(SPAWN)
+    await $.tool.call(card(sent[0]!))
+    expect(sent[1]).toBe(
+      [
+        'Job · 2/4 · 33%',
+        '',
+        '✱ Job · 2/4 · 33% 🟩🟩⬜⬜⬜',
+        `✱ ${I}› Build · 2/4 · 67%`,
+        `  ✓ ${I}${I}›› Part A`,
+        `  ✱ ${I}${I}›› Part B · 1/3 · 33%`,
+        `    ✓ ${I}${I}${I}››› Piece 1`,
+        `    ○ ${I}${I}${I}››› Piece 2`,
+        `    ✱ ${I}${I}${I}⤷ Helper`,
+        `○ ${I}› Ship`,
+      ].join('\n'),
+    )
+    await $.tool.call(card(sent[1]!))
+    expect(sent[2]).toBe(sent[1])
+
+    // A finished step goes without numbers; it closes what lies beneath it.
+    await $.agent.report({
+      agentId: 'agent-1',
+      subagentType: 'general-purpose',
+      provider: PROVIDER,
+      status: 'completed',
+      text: 'x',
+    })
+    await $.tool.call(card(sent[1]!.replace('  ✱ ', '  ✓ ')))
+    expect(sent[3]).toContain(`✱ ${I}› Build · 4/4 · 100%\n`)
+    expect(sent[3]).toContain(`  ✓ ${I}${I}›› Part B\n`)
+    await $.tool.call(card(list.replace(/[✱○]/g, '✓')))
+    expect(sent[4]).not.toMatch(/›+ \w[\w ]* · \d/)
+  },
+)
+
+test(
+  'with subtaskProgress, a sub-step with an agent under it still counts as a part (Codex)',
+  { options: { subtaskProgress: true } },
+  async ($, on) => {
+    const sent: string[] = []
+    engine(on, sent)
+    await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+    await $.tool.call(card('Job\n\n✱ Build\n  ✓ Part A\n  ✱ Part B\n  ○ Part C'))
+    await $.agent.spawn(SPAWN)
+    await $.tool.call(card('Job\n\n✱ Build\n  ✓ Part A\n  ✱ Part B\n  ○ Part C'))
+    // Build's parts: Part A, Part B, its agent and Part C. Part B's: its agent.
+    expect(sent[1]).toContain(`✱ ${I}› Build · 1/4 · `)
+    expect(sent[1]).toContain(`  ✱ ${I}${I}›› Part B · 0/1 · 0%\n`)
+    await $.agent.report({
+      agentId: 'agent-1',
+      subagentType: 'general-purpose',
+      provider: PROVIDER,
+      status: 'completed',
+      text: 'x',
+    })
+    await $.tool.call(card('Job\n\n✱ Build\n  ✓ Part A\n  ✓ Part B\n  ○ Part C'))
+    expect(sent[2]).toContain(`✱ ${I}› Build · 3/4 · `)
+  },
+)
+
+test(
+  'with subtaskProgress and no header, the first step carries only the summary, and the nudge names the counts',
+  { options: { subtaskProgress: true } },
+  async ($, on) => {
+    const sent: string[] = []
+    engine(on, sent)
+    on('prompt.compose', () => ({ sections: [] }))
+    await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+    await $.tool.call(card('✱ Build\n  ✓ Part A\n  ✱ Part B\n    ○ Piece\n○ Ship'))
+    expect(sent[0]).toBe(
+      `✱ Build · 1/3 · 25%\n  ✓ ${I}› Part A\n  ✱ ${I}› Part B · 0/1 · 0%\n    ○ ${I}${I}›› Piece\n○ Ship`,
+    )
+    await $.tool.call(card(sent[0]!))
+    expect(sent[1]).toBe(sent[0])
+    const { sections } = await $.prompt.compose({ ...COMPOSE, tools: [CHECKLIST] })
+    expect(sections.find(s => s.id === 'task-progress:nudge')?.text).toContain('count after a step')
+  },
+)
+
+test(
+  'without subtaskProgress, a step gets no count and keeps one the writer wrote',
+  { options: { subtaskProgress: false } },
+  async ($, on) => {
+    const sent: string[] = []
+    engine(on, sent)
+    await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+    await $.tool.call(card('Job\n\n✱ Build\n  ✓ Part A\n  ○ Copy rows · 3/10 · 30%'))
+    expect(sent[0]).toContain(`✱ ${I}› Build\n`)
+    expect(sent[0]).toContain(`○ ${I}${I}›› Copy rows · 3/10 · 30%`)
+    const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+    expect((await ui.find({ type: 'Text', text: /Copy rows/ }))?.text).toMatch(/Copy rows · 3\/10 · 30%/)
+    await ui.unmount()
+  },
+)
 
 test('a checklist with a new header starts a new list', async ($, on) => {
   const sent: string[] = []
@@ -516,7 +637,7 @@ test('a message that is not a checklist update goes as it was written', async ($
   expect(sent).toEqual(['Done\n\n✓ All of it', 'No steps here'])
 })
 
-test('a checklist sent the older way, through send_message, still gets its summary', async ($, on) => {
+test('a checklist sent the older way, through send_message, still gets its summary', { options: { subtaskProgress: false } }, async ($, on) => {
   const sent: string[] = []
   engine(on, sent)
   await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
@@ -529,7 +650,7 @@ test('a checklist sent the older way, through send_message, still gets its summa
   ])
 })
 
-test("a worker keeps pointing at its step when the mod adds agent lines above it", async ($, on) => {
+test("a worker keeps pointing at its step when the mod adds agent lines above it", { options: { subtaskProgress: false } }, async ($, on) => {
   const calls: Record<string, unknown>[] = []
   engine(on, [], calls)
   await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
@@ -636,7 +757,7 @@ test('a session with the checklist and no task list is coached to use the checkl
   expect(other.sections[1]?.text).toMatch(/TaskCreate/)
 })
 
-test('in a thread with both, an agent goes under the checklist step, not a task-list task', async ($, on) => {
+test('in a thread with both, an agent goes under the checklist step, not a task-list task', { options: { subtaskProgress: false } }, async ($, on) => {
   const sent: string[] = []
   engine(on, sent)
   await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
@@ -688,7 +809,7 @@ test('a step keeps its agents when only its bold or spacing changes', async ($, 
   expect(sent[4]).toBe(sent[3])
 })
 
-test("a subagent's checklist leaves the main conversation's alone", async ($, on) => {
+test("a subagent's checklist leaves the main conversation's alone", { options: { subtaskProgress: false } }, async ($, on) => {
   const sent: string[] = []
   engine(on, sent)
   await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
@@ -711,7 +832,7 @@ test('a deferred task list keeps the task-list nudge beside send_message alone',
   expect(sections[1]?.text).toMatch(/TaskCreate/)
 })
 
-test("an agent's own tasks count on the card, and go with it when the list changes", async ($, on) => {
+test("an agent's own tasks count on the card, and go with it when the list changes", { options: { subtaskProgress: false } }, async ($, on) => {
   const sent: string[] = []
   engine(on, sent)
   await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })

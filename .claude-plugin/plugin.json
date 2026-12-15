@@ -1,6 +1,6 @@
 {
   "name": "task-progress",
-  "version": "0.2.7",
+  "version": "0.2.8",
   "description": "A pane of nested progress bars: the thread's tasks, their subtasks, and the subagents working on them.",
   "author": {
     "name": "noajoliver",
@@ -38,6 +38,12 @@
       "type": "boolean",
       "default": true,
       "description": "In a Claude Code Projects thread (cloud or Remote Control), add a summary and the subagents to each checklist update"
+    },
+    "subtaskProgress": {
+      "title": "Count each step's parts on the checklist",
+      "type": "boolean",
+      "default": true,
+      "description": "On the project thread's checklist card, give an open step with sub-steps or subagents their count and percentage"
     }
   }
 }
