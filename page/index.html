@@ -97,14 +97,14 @@ const wanted=()=>location.hash.slice(1);
   if(!db){clearTimeout(t);$('empty').textContent='Live data is not available in this view.';return;}
   let docs=[],loaded=false;
   // One project: every thread still going (the newest 12), then the one that finished last.
-  const project=(g,view,all)=>{
+  const project=(g,view)=>{
     const mine=g?g.docs:[];
     const active=mine.filter(x=>!isDone(x.d)).slice(0,12);
     const finished=mine.find(x=>isDone(x.d));
     document.title=`${g?g.name:'Project'}: live progress`;
     $('empty').hidden=mine.length>0;
     $('empty').textContent='No progress yet. A thread of this project shows up here at its first checklist update.';
-    $('threads').innerHTML=`<div class="top"><h2>${esc(g?g.name:view==='no-project'?'No project':'This project')}</h2>${all?'':'<a href="#">All projects</a>'}</div>`+active.map(x=>card(x.d,x.id)).join('')+(finished?`<h3>Finished last</h3>${card(finished.d,finished.id)}`:'');
+    $('threads').innerHTML=`<div class="top"><h2>${esc(g?g.name:view==='no-project'?'No project':'This project')}</h2><a href="#all">All projects</a></div>`+active.map(x=>card(x.d,x.id)).join('')+(finished?`<h3>Finished last</h3>${card(finished.d,finished.id)}`:'');
   };
   // Every project: its threads still going, each as one line with its bar,
   // and the one that finished last.
@@ -128,11 +128,12 @@ const wanted=()=>location.hash.slice(1);
   const draw=()=>{
     if(!loaded)return;
     const gs=groups(docs),view=wanted();
-    // A link that names no view opens the dashboard, unless the page holds one
-    // project only (a page kept per project): then that project's own view.
-    if(!view&&gs.length===1)return project(gs[0],viewOf(gs[0].key),true);
-    if(!view)return dashboard(gs);
-    project(gs.find(g=>viewOf(g.key)===view),view,false);
+    // #all, or a link that names no view, opens the dashboard; but a link that
+    // names no view on a page holding one project only (a page kept per
+    // project) opens that project's own view.
+    if(!view&&gs.length===1)return project(gs[0],viewOf(gs[0].key));
+    if(!view||view==='all')return dashboard(gs);
+    project(gs.find(g=>viewOf(g.key)===view),view);
   };
   addEventListener('hashchange',()=>{draw();scrollTo(0,0)});
   // Clear removes that thread's document; the thread writes a new one at its next update.
