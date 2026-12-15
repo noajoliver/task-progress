@@ -33,6 +33,7 @@ h3{font:600 13px Archivo;letter-spacing:.08em;text-transform:uppercase;color:var
 .proj{border-top:4px solid var(--ink);padding-top:12px;margin-bottom:40px}
 .proj h2 a{color:inherit;text-decoration:none}.proj h2 a:hover,.proj h2 a:focus-visible{text-decoration:underline}
 .row{display:grid;grid-template-columns:minmax(0,1fr) minmax(80px,30%) 52px;gap:12px;align-items:center;padding:10px 0;border-bottom:1px solid var(--line)}
+a.row{color:inherit;text-decoration:none}a.row:hover,a.row:focus-visible{background:var(--line);outline:none}
 .row .bar{margin:0;height:8px}.row .p{font-weight:600;text-align:end}.row.stale{opacity:.55}.row.stale .fill{background:var(--grey)}
 .row small{display:block;color:var(--grey);font-size:13px}
 .big{font:800 clamp(48px,10vw,96px)/0.9 Archivo;font-stretch:112%}
@@ -59,6 +60,9 @@ const pctOf=d=>Math.max(0,Math.min(100,Number(d.pct)||0));
 // link's #name holds letters, digits and hyphens only.
 const keyOf=d=>{const id=d.project&&typeof d.project.id==='string'?d.project.id:'';return /^chan_[A-Za-z0-9]+$/.test(id)?id:''};
 const viewOf=key=>key?'p-'+key.slice(5):'no-project';
+// A thread's own view: #t- and its document's id, each character but a letter
+// or digit written as -<hex code>-, so two ids never share a view.
+const threadView=id=>'t-'+String(id).replace(/[^A-Za-z0-9]/g,c=>'-'+c.codePointAt(0).toString(16)+'-');
 const card=(d,id,tag)=>{
   const steps=Array.isArray(d.steps)?d.steps:[];
   const pct=pctOf(d);
@@ -113,8 +117,9 @@ const wanted=()=>location.hash.slice(1);
     const live=docs.filter(x=>!isDone(x.d)&&!isStale(x.d));
     const sum=(f)=>live.reduce((n,x)=>n+(Number(x.d[f])||0),0);
     const pct=sum('total')?Math.round(100*sum('done')/sum('total')):0;
+    // Each line opens that thread's own view.
     const row=x=>{const d=x.d,p=pctOf(d),st=isStale(d);
-      return `<div class="row${st?' stale':''}"><div>${esc(d.title||'Progress')}<small>${isDone(d)?'finished':st?'no update since':'updated'} ${esc(time(d.updatedAt))}</small></div><div class="bar"><div class="fill" style="width:${p}%"></div></div><div class="p">${p}%</div></div>`};
+      return `<a class="row${st?' stale':''}" href="#${threadView(x.id)}"><div>${esc(d.title||'Progress')}<small>${isDone(d)?'finished':st?'no update since':'updated'} ${esc(time(d.updatedAt))}</small></div><div class="bar"><div class="fill" style="width:${p}%"></div></div><div class="p">${p}%</div></a>`};
     const block=g=>{
       const going=g.docs.filter(x=>!isDone(x.d));
       const last=g.docs.find(x=>isDone(x.d));
@@ -125,6 +130,15 @@ const wanted=()=>location.hash.slice(1);
     $('empty').textContent='No progress yet. A thread shows up here at its first checklist update.';
     $('threads').innerHTML=docs.length?`<header class="top"><div><div class="big">${pct}%</div><div class="meta">${live.length} thread${live.length===1?'':'s'} going in ${gs.filter(g=>g.docs.some(x=>!isDone(x.d)&&!isStale(x.d))).length} of ${gs.length} project${gs.length===1?'':'s'}</div></div><h2>All projects</h2></header>`+gs.map(block).join(''):'';
   };
+  // One thread: its full card, under links to its project and to the dashboard.
+  const thread=(gs,view)=>{
+    const x=docs.find(x=>threadView(x.id)===view);
+    const g=x&&gs.find(g=>g.docs.includes(x));
+    document.title=`${x?x.d.title||'Progress':'Thread'}: live progress`;
+    $('empty').hidden=!!x;
+    $('empty').textContent='This thread is no longer on the page: it was cleared.';
+    $('threads').innerHTML=`<div class="top">${g?`<a href="#${viewOf(g.key)}">${esc(g.name)}</a>`:'<span></span>'}<a href="#all">All projects</a></div>`+(x?card(x.d,x.id):'');
+  };
   const draw=()=>{
     if(!loaded)return;
     const gs=groups(docs),view=wanted();
@@ -133,6 +147,7 @@ const wanted=()=>location.hash.slice(1);
     // project) opens that project's own view.
     if(!view&&gs.length===1)return project(gs[0],viewOf(gs[0].key));
     if(!view||view==='all')return dashboard(gs);
+    if(view.startsWith('t-'))return thread(gs,view);
     project(gs.find(g=>viewOf(g.key)===view),view);
   };
   addEventListener('hashchange',()=>{draw();scrollTo(0,0)});
