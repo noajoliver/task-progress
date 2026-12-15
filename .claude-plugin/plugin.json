@@ -42,7 +42,7 @@
     "subtaskProgress": {
       "title": "Count each step's parts on the checklist",
       "type": "boolean",
-      "default": false,
+      "default": true,
       "description": "On the project thread's checklist card, give an open step with sub-steps or subagents their count and percentage"
     }
   }

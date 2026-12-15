@@ -796,7 +796,7 @@ export const register: Register = (on, options) => {
   const band = flag('band', true)
   const activity = flag('activity', true)
   const card = flag('checklist', true)
-  const stepFigures = flag('subtaskProgress', false)
+  const stepFigures = flag('subtaskProgress', true)
 
   on('session.start', async ($, e, next) => {
     await $.command.register({
