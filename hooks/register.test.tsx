@@ -32,12 +32,16 @@ const BAND = {
 
 const PROVIDER = { plugin: 'engine', tier: 'core' } as const
 
-const CHECKLIST = 'mcp__claude-code-remote__send_message'
+const CHECKLIST = 'mcp__hearthbot__update_progress_checklist'
+const LEGACY = 'mcp__claude-code-remote__send_message'
 
 // A checklist update as a project thread's session sends it.
-const card = (message: string) =>
+const card = (text: string) => ({ tool: CHECKLIST, text }) as const
+
+// The same update as older threads sent it, through send_message.
+const legacyCard = (message: string) =>
   ({
-    tool: CHECKLIST,
+    tool: LEGACY,
     session_id: '@parent',
     visibility: 'posted_to_shared_channel',
     live_status: 'update',
@@ -65,7 +69,7 @@ const barText = async (ui: Pick<Mounted, 'find' | 'findAll'>, label: RegExp) => 
 }
 
 // The engine beneath the plugin: each hook here answers for it.
-const engine = (on: On, sent: string[] = []) => {
+const engine = (on: On, sent: string[] = [], calls: Record<string, unknown>[] = []) => {
   let n = 0
   let t = 1_700_000_000_000
   on('clock.now', () => ({ value: t++ }))
@@ -77,7 +81,10 @@ const engine = (on: On, sent: string[] = []) => {
     if (e.tool === 'TaskCreate') return { result: { task: { id: String(++n), subject: e.subject } } }
     if (e.tool === 'TaskUpdate')
       return { result: { success: true, taskId: e.taskId, updatedFields: ['status'] } }
-    if (e.tool === CHECKLIST && typeof e.message === 'string') sent.push(e.message)
+    if (String(e.tool).endsWith('__update_progress_checklist') && typeof e.text === 'string')
+      sent.push(e.text)
+    if (e.tool === LEGACY && typeof e.message === 'string') sent.push(e.message)
+    calls.push(e as Record<string, unknown>)
     return { result: {} }
   })
   on('agent.spawn', () => ({ model: 'm', agentId: 'agent-1' }))
@@ -426,9 +433,67 @@ test('a message that is not a checklist update goes as it was written', async ($
   const sent: string[] = []
   engine(on, sent)
   await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
-  await $.tool.call({ ...card('Done\n\n✓ All of it'), live_status: undefined })
+  await $.tool.call({ ...legacyCard('Done\n\n✓ All of it'), live_status: undefined })
   await $.tool.call(card('No steps here'))
   expect(sent).toEqual(['Done\n\n✓ All of it', 'No steps here'])
+})
+
+test('a checklist sent the older way, through send_message, still gets its summary', async ($, on) => {
+  const sent: string[] = []
+  engine(on, sent)
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await $.tool.call(legacyCard('Job\n\n✓ One\n✱ Two'))
+  await $.agent.spawn(SPAWN)
+  await $.tool.call(legacyCard('Job\n\n✓ One\n✱ Two'))
+  expect(sent).toEqual(['Job · 1/2 · 50%\n\n✓ One\n✱ Two', 'Job · 1/2 · 50%\n\n✓ One\n✱ Two\n  ✱ ⤷ Helper'])
+})
+
+test("a worker keeps pointing at its step when the mod adds agent lines above it", async ($, on) => {
+  const calls: Record<string, unknown>[] = []
+  engine(on, [], calls)
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await $.tool.call(card('Job\n\n✱ A\n○ B'))
+  await $.agent.spawn(SPAWN)
+  await $.tool.call({
+    ...card('Job\n\n✱ A\n○ B'),
+    workers: [
+      { step: 1, names: ['first'] },
+      { step: 2, names: ['second'] },
+      { step: 9, names: ['nowhere'] },
+    ],
+  })
+  const last = calls.at(-1)!
+  expect(last.text).toBe('Job · 0/2 · 0%\n\n✱ A\n  ✱ ⤷ Helper\n○ B')
+  expect(last.workers).toEqual([
+    { step: 1, names: ['first'] },
+    { step: 3, names: ['second'] },
+    { step: 9, names: ['nowhere'] },
+  ])
+})
+
+test('start_new starts a new list even when the header is the same', async ($, on) => {
+  const sent: string[] = []
+  engine(on, sent)
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await $.tool.call(card('Progress\n\n✱ Tests'))
+  await $.agent.spawn(SPAWN)
+  await $.agent.report({
+    agentId: 'agent-1',
+    subagentType: 'general-purpose',
+    provider: PROVIDER,
+    status: 'completed',
+    text: 'x',
+  })
+  await $.tool.call({ ...card('Progress\n\n○ Tests'), start_new: true })
+  expect(sent.at(-1)).toBe('Progress · 0/1 · 0%\n\n○ Tests')
+})
+
+test("the checklist tool is known by its name's end, whatever the server's prefix", async ($, on) => {
+  const sent: string[] = []
+  engine(on, sent)
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await $.tool.call({ tool: 'mcp__other__update_progress_checklist', text: 'Job\n\n✓ One\n○ Two' })
+  expect(sent).toEqual(['Job · 1/2 · 50%\n\n✓ One\n○ Two'])
 })
 
 test('with the checklist option off, updates go as written', { options: { checklist: false } }, async ($, on) => {
@@ -444,6 +509,13 @@ test('a session with the checklist and no task list is coached to use the checkl
   const thread = await $.prompt.compose({ ...COMPOSE, tools: ['Agent', CHECKLIST] })
   expect(thread.sections[1]?.text).toMatch(/^# Task progress in the checklist/)
   expect(thread.sections[1]?.text).not.toMatch(/TaskCreate/)
+  expect(thread.sections[1]?.text).toContain(`card (${CHECKLIST})`)
+
+  // With both, the nudge names the thread server's checklist tool, not send_message.
+  const mixed = await $.prompt.compose({ ...COMPOSE, tools: [LEGACY, CHECKLIST] })
+  expect(mixed.sections[1]?.text).toContain(`card (${CHECKLIST})`)
+  const older = await $.prompt.compose({ ...COMPOSE, tools: [LEGACY] })
+  expect(older.sections[1]?.text).toContain(`${LEGACY} with live_status "update"`)
 
   const both = await $.prompt.compose({ ...COMPOSE, tools: ['TaskCreate', CHECKLIST] })
   expect(both.sections[1]?.text).toMatch(/TaskCreate/)
