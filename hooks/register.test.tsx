@@ -503,3 +503,30 @@ test('a deferred task list keeps the task-list nudge', async ($, on) => {
   const { sections } = await $.prompt.compose({ ...COMPOSE, tools: [CHECKLIST] })
   expect(sections[1]?.text).toMatch(/TaskCreate/)
 })
+
+test("an agent's own tasks count on the card, and go with it when the list changes", async ($, on) => {
+  const sent: string[] = []
+  engine(on, sent)
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await $.tool.call(card('First job\n\n✱ Step'))
+  await $.agent.spawn(SPAWN)
+  await $.tool.call({ tool: 'TaskCreate', subject: 'Agent work', description: 'd', agentId: 'agent-1' })
+  await $.tool.call({ tool: 'TaskUpdate', taskId: '1', status: 'completed', agentId: 'agent-1' })
+  await $.tool.call(card('First job\n\n✱ Step'))
+  // The step is as far as its agent, whose one task is done.
+  expect(sent[1]).toBe('First job · 0/1 · 100%\n\n✱ Step\n  ✱ ⤷ Helper')
+
+  await $.agent.report({
+    agentId: 'agent-1',
+    subagentType: 'general-purpose',
+    provider: PROVIDER,
+    status: 'completed',
+    text: 'x',
+  })
+  await $.tool.call(card('Second job\n\n○ Next'))
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await ui.find({ type: 'Text', text: /Agent work/ })).toBeUndefined()
+  expect(await ui.find({ type: 'Text', text: /agent/ })).toBeUndefined()
+  expect(await barText(ui, /^\s*Thread/)).toBe('Thread 0% · 0/1')
+  await ui.unmount()
+})

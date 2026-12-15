@@ -219,6 +219,41 @@ const parseChecklist = (text: string): Checklist => {
   return { header, headerLine, lines, steps }
 }
 
+// The part of the model beneath some tasks and agents, them included: the tasks
+// under them and the agents' own tasks, the agents spawned for any of those, and
+// so on down. One place answers "what belongs to this", for the card and for
+// retiring a list.
+const subtree = (m: Model, taskIds: Iterable<string>, agentIds: Iterable<string> = []): Model => {
+  const tasks = new Set(taskIds)
+  const agents = new Set(agentIds)
+  for (let grew = true; grew; ) {
+    grew = false
+    for (const t of m.tasks)
+      if (
+        !tasks.has(t.id) &&
+        ((t.parentTask !== undefined && tasks.has(t.parentTask)) ||
+          (t.agentId !== undefined && agents.has(t.agentId)))
+      ) {
+        tasks.add(t.id)
+        grew = true
+      }
+    for (const a of m.agents)
+      if (
+        !agents.has(a.id) &&
+        ((a.parentTask !== undefined && tasks.has(a.parentTask)) ||
+          (a.parentAgentId !== undefined && agents.has(a.parentAgentId)))
+      ) {
+        agents.add(a.id)
+        grew = true
+      }
+  }
+  return {
+    tasks: m.tasks.filter(t => tasks.has(t.id)),
+    agents: m.agents.filter(a => agents.has(a.id)),
+    activity: {},
+  }
+}
+
 const checklistPrefix = (loop: string, list: number) => `check:${loop}:${list}:`
 
 // The ids of a list's steps, in order: a step keeps its id while its text and
@@ -268,12 +303,18 @@ const applyChecklist = (
   const gone = new Set(
     m.tasks.filter(t => t.id.startsWith(loopPrefix) && !t.id.startsWith(prefix)).map(t => t.id),
   )
+  // The agents that ended under the old list go with everything beneath them, so
+  // none of their work comes back as a ghost of a running agent.
+  const ended = m.agents.filter(
+    a => a.status !== 'running' && a.parentTask !== undefined && gone.has(a.parentTask),
+  )
+  const retired = subtree(m, [], ended.map(a => a.id))
+  const dropTasks = new Set([...gone, ...retired.tasks.map(t => t.id)])
+  const dropAgents = new Set(retired.agents.map(a => a.id))
   const base: Model = {
     ...m,
-    tasks: m.tasks.filter(t => !gone.has(t.id)),
-    agents: m.agents.filter(
-      a => a.status === 'running' || a.parentTask === undefined || !gone.has(a.parentTask),
-    ),
+    tasks: m.tasks.filter(t => !dropTasks.has(t.id)),
+    agents: m.agents.filter(a => !dropAgents.has(a.id)),
   }
   const ids = stepIds(base, prefix, list.steps)
   const fresh: TaskNode[] = list.steps.map((step, i) => {
@@ -315,12 +356,7 @@ const AGENT_STEP: Record<AgentNode['status'], string> = {
 // under each step the agents spawned for it. The writer's own lines stay as written.
 // ids: the steps' ids, in order, as applyChecklist gave them.
 const renderChecklist = (m: Model, list: Checklist, ids: readonly string[]): string => {
-  const own = new Set(ids)
-  const mine: Model = {
-    tasks: m.tasks.filter(t => own.has(t.id)),
-    agents: m.agents.filter(a => a.parentTask !== undefined && own.has(a.parentTask)),
-    activity: {},
-  }
+  const mine = subtree(m, ids)
   const all = buildTree(mine).map(measure).reduce(plus, ZERO)
   // The count is of the steps with no sub-steps, as the card lists them; a step
   // under a finished one is finished too. The percentage weighs the agents in.
