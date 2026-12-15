@@ -4,8 +4,10 @@ A Claude Code mod: a pane of nested progress bars for a session's tasks,
 subtasks and subagents. The code is in `hooks/register.tsx`, its tests in
 `hooks/register.test.tsx`, and the manifests in `.claude-plugin/`.
 
-Mods can't be loaded or run in a claude.ai project thread. Trying the mod
-needs Claude Code in the terminal, the Code tab of Claude Desktop, or Cowork.
+Project threads load the mod, in the cloud and over Remote Control (a cloud
+thread in another project carried its prompt section and ran its tests). There
+it fills the checklist card; the pane shows only in Claude Code in the
+terminal, the Code tab of Claude Desktop, or Cowork.
 
 ## Pull requests
 
@@ -38,8 +40,9 @@ Opening:
     Claude Code session before running it.
 
   `plugin test` needs a recent Claude Code (2.1.345 has it; 2.1.86 does not).
-  Cloud sessions can run `validate` only: hooks modules are turned off there,
-  so run the tests over Remote Control on the owner's computer.
+  Cloud sessions have been seen running the tests too. Where one can't
+  (hooks modules turned off), run them over Remote Control on the owner's
+  computer.
 - No secrets or real user data in the diff.
 - A change to the mod's behavior, options or install steps updates
   `README.md`. A change users should pick up bumps `version` in

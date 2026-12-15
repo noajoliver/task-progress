@@ -67,7 +67,9 @@ const pickChecklistTool = (names: Iterable<string>): string | undefined => {
 // The checklist tool's `workers` name a step by its place among the ✓ ✱ ○ lines,
 // counted from 1. The mod's "⤷" lines begin with those marks too, so after the
 // mod adds them a step's place moves down: move each worker with it. A worker
-// that named a "⤷" line, or a place past the end, keeps its number.
+// that named a "⤷" line is dropped: the mod rewrites those lines, so its number
+// would land on some other line. One past the end stays past the end, so the
+// server still reports it.
 const MARK_LINE = /^\s*(?:\*\*)?\s*[✓✱○]/
 const stepPlaces = (text: string): number[] => {
   // For each line counted as a step by the server, whether it is one of the
@@ -86,11 +88,15 @@ const remapWorkers = (workers: unknown, sentText: string, renderedText: string):
   if (!Array.isArray(workers)) return workers
   const before = stepPlaces(sentText)
   const after = stepPlaces(renderedText)
-  return workers.map(w => {
-    if (!isRecord(w) || typeof w.step !== 'number') return w
+  const lineCount = (text: string) => text.split('\n').filter(raw => MARK_LINE.test(raw)).length
+  const beforeEnd = lineCount(sentText)
+  const afterEnd = lineCount(renderedText)
+  return workers.flatMap(w => {
+    if (!isRecord(w) || typeof w.step !== 'number') return [w]
+    if (w.step > beforeEnd) return [{ ...w, step: w.step - beforeEnd + afterEnd }]
     const k = before.indexOf(w.step)
     const step = k >= 0 ? after[k] : undefined
-    return step === undefined ? w : { ...w, step }
+    return step === undefined ? [] : [{ ...w, step }]
   })
 }
 
@@ -99,7 +105,7 @@ const checklistHow = (tool: string): string =>
 
 const checklistNudge = (tool: string) => `# Task progress in the checklist
 
-This session has no task list. Its progress shows in the thread's checklist card (${checklistHow(tool)}), and the task-progress mod adds to each of your updates: a done/total summary on the header line, and a "⤷" line for each subagent under the step it was spawned for. So:
+This is a project thread: its person follows progress on the thread's checklist card (${checklistHow(tool)}), not in a task list or pane, so keep progress there. The task-progress mod adds to each of your updates: a done/total summary on the header line, and a "⤷" line for each subagent under the step it was spawned for. So:
 - Mark the step you are on ✱ and update the checklist before you spawn subagents for it; they then show under it.
 - Break a large step into sub-steps on their own lines, indented two spaces under it, each with its own ✓, ✱ or ○.
 - Update the checklist again when a subagent reports, so the card shows it finished.
@@ -483,11 +489,13 @@ const bump = (was: Activity | undefined, tool: string, at: number): Activity => 
 })
 
 // The task a loop is working on: the last one it set to in_progress. On a tie the
-// later one in the list wins.
+// later one in the list wins. A checklist step in progress wins over a task-list
+// task: a thread that has both (a cloud project thread) shows only the checklist.
 const currentTaskOf = (m: Model, loop: string): string | undefined => {
+  const open = m.tasks.filter(t => (t.agentId ?? MAIN) === loop && t.status === 'in_progress')
+  const steps = open.filter(t => t.id.startsWith(`check:${loop}:`))
   let best: TaskNode | undefined
-  for (const t of m.tasks) {
-    if ((t.agentId ?? MAIN) !== loop || t.status !== 'in_progress') continue
+  for (const t of steps.length > 0 ? steps : open) {
     if (best === undefined || (t.startedAt ?? t.createdAt) >= (best.startedAt ?? best.createdAt))
       best = t
   }
@@ -689,8 +697,13 @@ export const register: Register = (on, options) => {
   if (nudge) {
     on('prompt.compose', async ($, e, next) => {
       const { sections } = await next(e)
-      // A project thread has the checklist and no task list: coach the checklist.
-      // The request's tools may leave deferred ones out, so ask the session's too.
+      // A project thread, run in the cloud or over Remote Control, is known by
+      // its checklist tool. Its person sees the card, not the pane, so with the
+      // thread server's own tool it is coached to use the checklist even when it
+      // also has a task list. Another server's tool of that name, or the older
+      // send_message, counts only without a task list, since sessions that are
+      // not project threads can have those too. The request's tools may
+      // leave deferred ones out, so ask the session's too.
       const names = new Set(e.tools)
       try {
         for (const t of await $.tool.list()) names.add(t.name)
@@ -699,8 +712,9 @@ export const register: Register = (on, options) => {
       }
       // The thread server's own checklist tool wins over the older send_message.
       const tool = pickChecklistTool(names)
+      const hasTaskList = names.has('TaskCreate') || names.has('TodoWrite')
       const isChecklist =
-        tool !== undefined && !names.has('TaskCreate') && !names.has('TodoWrite')
+        tool !== undefined && (tool === KNOWN_CHECKLIST_TOOL || !hasTaskList)
       if (isChecklist && !card) return { sections }
       const text = isChecklist ? checklistNudge(tool) : NUDGE
 
@@ -737,17 +751,24 @@ export const register: Register = (on, options) => {
     if (field === undefined) return next(e)
     const sentText = String(call[field])
     const list = parseChecklist(sentText)
-    if (list.steps.length === 0) return next(e)
+    // A start_new with no steps yet still ends the old list, so its agents do not
+    // come back under the next update's steps. Its text goes as written.
+    const startNew = call.start_new === true
+    if (list.steps.length === 0 && !startNew) return next(e)
     let prepared: { applied: ReturnType<typeof applyChecklist>; now: number; rewritten: typeof e }
     try {
       const now = await $.clock.now()
       const state = (await read($, checklist))[loop] ?? NO_LIST
-      const applied = applyChecklist(await read($, model), state, loop, list, now, call.start_new === true)
-      const text = renderChecklist(applied.m, list, applied.ids)
-      const rewritten: Record<string, unknown> = { ...call, [field]: text }
-      if (field === 'text' && 'workers' in call)
-        rewritten.workers = remapWorkers(call.workers, sentText, text)
-      prepared = { applied, now, rewritten: rewritten as typeof e }
+      const applied = applyChecklist(await read($, model), state, loop, list, now, startNew)
+      if (list.steps.length === 0) {
+        prepared = { applied, now, rewritten: e }
+      } else {
+        const text = renderChecklist(applied.m, list, applied.ids)
+        const rewritten: Record<string, unknown> = { ...call, [field]: text }
+        if (field === 'text' && 'workers' in call)
+          rewritten.workers = remapWorkers(call.workers, sentText, text)
+        prepared = { applied, now, rewritten: rewritten as typeof e }
+      }
     } catch {
       return next(e)
     }

@@ -37,7 +37,7 @@
       "title": "Fill the project thread's checklist",
       "type": "boolean",
       "default": true,
-      "description": "In a Claude Code Projects thread run over Remote Control, add a summary and the subagents to each checklist update"
+      "description": "In a Claude Code Projects thread (cloud or Remote Control), add a summary and the subagents to each checklist update"
     }
   }
 }
