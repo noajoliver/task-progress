@@ -1046,12 +1046,11 @@ test('a page write that failed is said on the checklist result, once for each re
   engine(on)
   on('session.id', () => ({ value: 's' }))
   on('tool.list', () => ({ value: [{ name: DB_WRITE, description: '', mcp: true }] }))
-  on('mcp.call', () => {
-    throw new Error('server down')
-  })
+  // A hook that throws is skipped, not a failed call: the server answers an error.
+  on('mcp.call', () => ({ value: { content: [{ type: 'text', text: 'server down' }], isError: true } }))
   await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
   const first = await $.tool.call(card('Job\n\n✱ One'))
-  expect(first.context).toEqual(['task-progress live page: failed: server down'])
+  expect(first.context).toEqual(['task-progress live page: failed: db_write on claude-artifacts refused: server down'])
   // The same reason again goes unsaid.
   const second = await $.tool.call(card('Job\n\n✓ One'))
   expect(second.context ?? []).toEqual([])
