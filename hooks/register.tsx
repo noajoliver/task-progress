@@ -1,5 +1,5 @@
 import { atom, read, update } from 'claude-code'
-import type { Register } from 'claude-code'
+import type { EngineInterface, Register } from 'claude-code'
 
 import type { Activity, AgentNode, ChecklistState, Model, TaskNode, TaskStatus } from '../types'
 
@@ -21,6 +21,11 @@ const checklist = atom(
   { plugin: 'task-progress', key: 'checklist' } as const,
   {} as Record<string, ChecklistState>,
   { shape: 'checklist-1' },
+)
+// The live page's document versions, by path: db_write needs the one it replaces.
+const pageVersion = atom(
+  { plugin: 'task-progress', key: 'pageVersion' } as const,
+  {} as Record<string, number>,
 )
 
 const NUDGE = `# Task progress pane
@@ -477,6 +482,44 @@ const AGENT_STEP: Record<AgentNode['status'], string> = {
   stopped: '✓',
 }
 
+// The count is of the steps with no sub-steps, as the card lists them; a step
+// under a finished one is finished too (closed). The percentage weighs the agents in.
+const leafCounts = (list: Checklist): { count: number; doneCount: number; closed: boolean[] } => {
+  let count = 0
+  let doneCount = 0
+  const closed: boolean[] = []
+  list.steps.forEach((step, i) => {
+    let parent = -1
+    for (let j = i - 1; j >= 0; j--)
+      if (list.steps[j]!.depth < step.depth) {
+        parent = j
+        break
+      }
+    closed[i] = step.status === 'completed' || (parent >= 0 && closed[parent] === true)
+    const isLeaf = list.steps[i + 1] === undefined || list.steps[i + 1]!.depth <= step.depth
+    if (!isLeaf) return
+    count++
+    if (closed[i]) doneCount++
+  })
+  return { count, doneCount, closed }
+}
+
+// A step's agents go after its own sub-steps: at the line of the last step in
+// its block, the deeper step's agents before its parent's.
+const blockEnds = (
+  list: Checklist,
+  ids: readonly string[],
+): Map<number, { step: Step; id: string | undefined }[]> => {
+  const endsAt = new Map<number, { step: Step; id: string | undefined }[]>()
+  list.steps.forEach((step, i) => {
+    let last = i
+    while (list.steps[last + 1] !== undefined && list.steps[last + 1]!.depth > step.depth) last++
+    const end = list.steps[last]!.line
+    endsAt.set(end, [{ step, id: ids[i] }, ...(endsAt.get(end) ?? [])])
+  })
+  return endsAt
+}
+
 // The checklist as the card shows it: the header with the list's summary, and
 // under each step the agents spawned for it. The writer's own lines stay as written,
 // but for a "›" per level and the summary on the first step.
@@ -498,33 +541,8 @@ const renderChecklist = (
     n.children.forEach(index)
   }
   roots.forEach(index)
-  // The count is of the steps with no sub-steps, as the card lists them; a step
-  // under a finished one is finished too. The percentage weighs the agents in.
-  let count = 0
-  let doneCount = 0
-  const closed: boolean[] = []
-  list.steps.forEach((step, i) => {
-    let parent = -1
-    for (let j = i - 1; j >= 0; j--)
-      if (list.steps[j]!.depth < step.depth) {
-        parent = j
-        break
-      }
-    closed[i] = step.status === 'completed' || (parent >= 0 && closed[parent] === true)
-    const isLeaf = list.steps[i + 1] === undefined || list.steps[i + 1]!.depth <= step.depth
-    if (!isLeaf) return
-    count++
-    if (closed[i]) doneCount++
-  })
-  // A step's agents go after its own sub-steps: at the line of the last step in
-  // its block, the deeper step's agents before its parent's.
-  const endsAt = new Map<number, { step: Step; id: string | undefined }[]>()
-  list.steps.forEach((step, i) => {
-    let last = i
-    while (list.steps[last + 1] !== undefined && list.steps[last + 1]!.depth > step.depth) last++
-    const end = list.steps[last]!.line
-    endsAt.set(end, [{ step, id: ids[i] }, ...(endsAt.get(end) ?? [])])
-  })
+  const { count, doneCount, closed } = leafCounts(list)
+  const endsAt = blockEnds(list, ids)
 
   const pct = percent(all)
   const summary = ` · ${doneCount}/${count} · ${pct}%`
@@ -598,6 +616,196 @@ const renderChecklist = (
     if (line === lastStep && titleLast) out.push(titleRow)
   })
   return out.join('\n')
+}
+
+
+// ---- the live page ---------------------------------------------------------
+// A project's chat can't show a thread's card, but an artifact page can: the
+// page in page/index.html reads one document per session from its database and
+// redraws as each changes. With livePage set (or TASK_PROGRESS_PAGE), each
+// checklist update is also written there, through the artifacts server's db_write.
+
+type PageRow = {
+  label: string
+  state: 'done' | 'active' | 'todo' | 'stopped'
+  depth: number
+  agent?: true
+  note?: string
+}
+
+type PageDoc = {
+  title: string
+  updatedAt: string
+  pct: number
+  done: number
+  total: number
+  steps: PageRow[]
+}
+
+const STEP_STATE: Record<TaskStatus, PageRow['state']> = {
+  completed: 'done',
+  in_progress: 'active',
+  pending: 'todo',
+}
+
+const AGENT_STATE: Record<AgentNode['status'], PageRow['state']> = {
+  running: 'active',
+  completed: 'done',
+  failed: 'stopped',
+  stopped: 'stopped',
+}
+
+// The list as the page shows it: every step at its own depth, with the agents
+// spawned for it after its block, as on the card.
+const pageDoc = (m: Model, list: Checklist, ids: readonly string[], now: number): PageDoc => {
+  const mine = subtree(m, ids)
+  const { count, doneCount, closed } = leafCounts(list)
+  // The page shows "n of m steps done" beside the percentage, so the two agree.
+  const pct = count > 0 ? Math.round((100 * doneCount) / count) : 0
+  const endsAt = blockEnds(list, ids)
+  const steps: PageRow[] = []
+  for (const [i, step] of list.steps.entries()) {
+    // A step under a finished one is finished too, as the count has it.
+    const state = closed[i] ? 'done' : STEP_STATE[step.status]
+    steps.push({ label: step.subject, state, depth: step.depth })
+    for (const at of endsAt.get(step.line) ?? []) {
+      if (at.id === undefined) continue
+      for (const a of mine.agents
+        .filter(a => a.parentTask === at.id)
+        .sort((x, y) => x.startedAt - y.startedAt))
+        steps.push({
+          label: a.description,
+          state: AGENT_STATE[a.status],
+          depth: at.step.depth + 1,
+          agent: true,
+          note: a.status,
+        })
+    }
+  }
+  return {
+    title: list.header !== '' ? list.header : (list.steps[0]?.subject ?? 'Progress'),
+    updatedAt: new Date(now).toISOString(),
+    pct,
+    done: doneCount,
+    total: count,
+    steps,
+  }
+}
+
+// The page's link as the person pasted it, with no query or hash: its id, or
+// a link that get_artifact turns into one.
+const pageSlug = (raw: string): string => raw.trim().replace(/[?#].*$/, '').replace(/\/+$/, '')
+
+// One session's document: progress/<session id>, the id cut to safe characters.
+const pageDocPath = (sessionId: string): string =>
+  `progress/${sessionId.replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 120) || 'session'}`
+
+// The artifacts server, by its tools' names: the step text goes to no other
+// server, whatever tools it has.
+const pickPageServer = (names: Iterable<string>): string | undefined =>
+  [...names].flatMap(n => /^mcp__((?:claude[_-]ai[_-])?claude[_-]artifacts)__db_write$/i.exec(n)?.slice(1, 2) ?? [])[0]
+
+// What the page writer uses of a hook's $.
+type PageDollar = Pick<EngineInterface, 'env' | 'tool' | 'mcp' | 'session' | 'state'>
+
+// How long a checklist call waits for its page write.
+const PAGE_WAIT = 5000
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+// The read mode a db_write refusal asks shared_live to name.
+const SHARED_MODE = /shared_live\W+(?:to\s+)?\W*(users|org|public)\b/i
+const SLUG_FIELD = /"slug"\s*:\s*"([0-9a-f-]{36})"/i
+
+// A version number out of a db_write or db_get answer.
+const versionIn = (texts: string): number | undefined => {
+  if (/"exists"\s*:\s*false/.test(texts)) return undefined
+  const v = /"version"\s*:\s*(\d+)/.exec(texts)?.[1]
+  return v === undefined ? undefined : Number(v)
+}
+
+const textOf = (r: { content?: readonly { text?: string }[] }): string =>
+  (r.content ?? []).map(b => b.text ?? '').join('\n')
+
+// The page's id once looked up, and its read mode as a refusal named it
+// (db_write must echo it), kept across one session's writes.
+type PageCache = { page?: { link: string; slug: string; sharedLive?: string } }
+
+// A project thread's wake names its project: <project id="chan_…" type="project">.
+const PROJECT_TAG = /<project\s+id="(chan_[A-Za-z0-9]+)"/
+
+// The page for this thread's project. The setting holds entries split by
+// commas, semicolons or line breaks, `chan_…=<link>` for one project; a thread
+// no entry names has no page. A setting of one bare link, with no entries, is
+// the page for every thread, as before projects had their own.
+const pageFor = (setting: string, project: string | undefined): string => {
+  const entries = setting.split(/[\s,;]+/).filter(x => x !== '')
+  const named = entries.map(x => /^(chan_[A-Za-z0-9]+)=(.+)$/.exec(x))
+  if (named.every(at => at === null)) return entries.length === 1 ? entries[0]! : ''
+  return named.find(at => at !== null && at[1] === project)?.[2] ?? ''
+}
+
+// Writes one update to the live page; answers how it went, in a few words.
+async function writePage(
+  $: PageDollar,
+  data: PageDoc,
+  option: string,
+  project: string | undefined,
+  cache: PageCache,
+): Promise<string> {
+  // An environment the host won't read counts as unset.
+  const setting = option !== '' ? option : ((await $.env.get('TASK_PROGRESS_PAGE').catch(() => undefined)) ?? '')
+  const link = pageFor(setting.trim(), project)
+  if (link === '') return 'off'
+  let server = pickPageServer((await $.tool.list()).map(t => t.name))
+  // A deferred server's tools may be missing from the list: ask for it by name.
+  if (server === undefined) {
+    const joined = await $.mcp.connect('claude-artifacts')
+    if (!joined.isConnected) return `failed: no artifacts server (${joined.message})`
+    server = joined.server
+  }
+  // db_get takes the artifact's id only, so a link is looked up once.
+  if (cache.page === undefined || cache.page.link !== link) {
+    const raw = pageSlug(link)
+    if (UUID.test(raw)) cache.page = { link, slug: raw }
+    else {
+      const got = await $.mcp.call(server, 'get_artifact', { slug: raw })
+      const slug = got.isError ? undefined : SLUG_FIELD.exec(textOf(got))?.[1]
+      if (slug === undefined)
+        return `failed: get_artifact on ${server} gave no id for ${raw}: ${textOf(got).slice(0, 200)}`
+      cache.page = { link, slug }
+    }
+  }
+  const page = cache.page
+  const { slug } = page
+  const path = pageDocPath(await $.session.id())
+  const write = (ifVersion: number | undefined) =>
+    $.mcp.call(server, 'db_write', {
+      slug,
+      ops: [{ op: 'set', path, data, ...(ifVersion === undefined ? {} : { ifVersion }) }],
+      ...(page.sharedLive === undefined ? {} : { shared_live: page.sharedLive }),
+    })
+  let wrote = await write((await read($, pageVersion))[path])
+  // A shared page takes writes only when they name how it is shared, as the
+  // refusal says; one that names no mode drops what was sent, since the page
+  // may have been unshared.
+  if (wrote.isError && /shared_live/.test(textOf(wrote))) {
+    page.sharedLive = SHARED_MODE.exec(textOf(wrote))?.[1]
+    wrote = await write((await read($, pageVersion))[path])
+  }
+  // A version this session doesn't know (a reload, or a first write over an
+  // earlier run's document): read the one stored and write once more.
+  if (wrote.isError) {
+    const got = await $.mcp.call(server, 'db_get', { slug, path })
+    wrote = await write(got.isError ? undefined : versionIn(textOf(got)))
+  }
+  const version = wrote.isError ? undefined : versionIn(textOf(wrote))
+  await update($, pageVersion, v => {
+    const { [path]: _, ...rest } = v
+    return version === undefined ? rest : { ...rest, [path]: version }
+  })
+  return wrote.isError
+    ? `failed: db_write on ${server} refused: ${textOf(wrote).slice(0, 200)}`
+    : `written to ${path} on ${server}`
 }
 
 const bump = (was: Activity | undefined, tool: string, at: number): Activity => ({
@@ -803,6 +1011,21 @@ export const register: Register = (on, options) => {
   const activity = flag('activity', true)
   const card = flag('checklist', true)
   const stepFigures = flag('subtaskProgress', true)
+  const livePageOption = typeof options.livePage === 'string' ? options.livePage.trim() : ''
+  // The live page's writes, in order; its id once looked up; whether it is public.
+  let pageWork: Promise<string> = Promise.resolve('off')
+  const pageCache: PageCache = {}
+  // The project this thread belongs to, from its first wake.
+  let project: string | undefined
+  // How the last page write went, as said on a call result.
+  let reportedOutcome = ''
+
+
+  // A project thread learns its project from the first wake that names one.
+  on('prompt.submit', async ($, e, next) => {
+    if (project === undefined) project = PROJECT_TAG.exec(e.text)?.[1]
+    return next(e)
+  }).catch(($, e, next) => next(e))
 
   on('session.start', async ($, e, next) => {
     await $.command.register({
@@ -922,7 +1145,31 @@ export const register: Register = (on, options) => {
     } catch {
       // The card went out; the mirror catches up at the next update.
     }
-
+    // The live page: the main loop's list, once the card went out, so a refused
+    // update never reaches the page. The call waits for the write, but no more
+    // than PAGE_WAIT; a write still going on then finishes behind it. A failure
+    // is said on the call's result, once for each new reason.
+    // A start_new with no steps yet empties the page's card too.
+    let pageNote: string | undefined
+    if (loop === MAIN && (list.steps.length > 0 || startNew)) {
+      const work = (pageWork = pageWork.then(
+        () =>
+          writePage($, pageDoc(applied.m, list, applied.ids, now), livePageOption, project, pageCache).catch(
+            (err: unknown) => `failed: ${err instanceof Error ? err.message : String(err)}`,
+          ),
+        () => 'failed',
+      ))
+      const waited = $.clock.sleep(PAGE_WAIT).then(
+        () => `failed: no answer from the artifacts server within ${PAGE_WAIT / 1000} s`,
+        () => new Promise<string>(() => {}),
+      )
+      const outcome = await Promise.race([work, waited])
+      if (outcome !== reportedOutcome && outcome.startsWith('failed'))
+        pageNote = `task-progress live page: ${outcome}`
+      reportedOutcome = outcome
+    }
+    if (pageNote !== undefined)
+      return { ...ran, context: [...(ran.context ?? []), pageNote] }
     return ran
   }).catch(($, e, next) => next(e))
 

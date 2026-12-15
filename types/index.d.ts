@@ -57,6 +57,7 @@ declare module 'claude-code' {
       hideDone: boolean
       confirmClear: boolean
       checklist: Shaped<Record<string, ChecklistState>>
+      pageVersion: Record<string, number>
     }
   }
 }

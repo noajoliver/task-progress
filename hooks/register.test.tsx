@@ -72,7 +72,7 @@ const barText = async (ui: Pick<Mounted, 'find' | 'findAll'>, label: RegExp) => 
 }
 
 // The engine beneath the plugin: each hook here answers for it.
-const engine = (on: On, sent: string[] = [], calls: Record<string, unknown>[] = []) => {
+const engine = (on: On, sent: string[] = [], calls: Record<string, unknown>[] = [], refuseChecklist = false) => {
   let n = 0
   let t = 1_700_000_000_000
   on('clock.now', () => ({ value: t++ }))
@@ -86,15 +86,22 @@ const engine = (on: On, sent: string[] = [], calls: Record<string, unknown>[] = 
       return { result: { success: true, taskId: e.taskId, updatedFields: ['status'] } }
     // The unfiltered event's type lists the built-in tools, none with these fields.
     const call = e as Record<string, unknown>
-    if (String(call.tool).endsWith('__update_progress_checklist') && typeof call.text === 'string')
+    if (String(call.tool).endsWith('__update_progress_checklist') && typeof call.text === 'string') {
+      if (refuseChecklist) return { isError: true as const, result: 'refused' }
       sent.push(call.text)
+    }
     if (call.tool === LEGACY && typeof call.message === 'string') sent.push(call.message)
     calls.push(call)
     return { result: {} }
   })
   on('agent.spawn', () => ({ model: 'm', agentId: 'agent-1' }))
   on('agent.report', (_, e) => ({ text: e.text }))
+  on('prompt.submit', (_, e) => ({ text: e.text }))
 }
+
+// A project thread's wake, as its first prompt carries it.
+const wake = (project: string) =>
+  `<wake reason="mention"><project id="${project}" type="project"><thread ts="cmsg_1"><message>go</message></thread></project></wake>`
 
 const plan = async ($: Engine) => {
   await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
@@ -857,4 +864,284 @@ test("an agent's own tasks count on the card, and go with it when the list chang
   expect(await ui.find({ type: 'Text', text: /agent/ })).toBeUndefined()
   expect(await barText(ui, /^\s*Thread/)).toBe('Thread 0% · 0/1')
   await ui.unmount()
+})
+
+// ---- the live page ----------------------------------------------------------
+
+const PAGE = 'https://claude.ai/artifact/AbC123'
+const PAGE_ID = '22092edc-679e-4734-bbaf-a7c998ff87c1'
+const DB_WRITE = 'mcp__claude-artifacts__db_write'
+
+type McpCall = { server: string; tool: string; args: Record<string, unknown> }
+
+// The page writes run behind the checklist call: let them finish.
+const settle = async () => {
+  for (let i = 0; i < 500; i++) await Promise.resolve()
+}
+
+// The artifacts server beneath the page writer: get_artifact gives the page's
+// id, db_write answers with the next version or refuses one whose ifVersion
+// isn't the stored one, and db_get, which takes the id only, reads it.
+const artifacts = (
+  on: On,
+  calls: McpCall[],
+  opts: { stored?: number; tools?: string[]; shared?: string; connects?: boolean } = {},
+) => {
+  let stored = opts.stored
+  on('session.id', () => ({ value: 'sess/1' }))
+  on('tool.list', () => ({
+    value: (opts.tools ?? ['mcp__other__db_write', DB_WRITE, CHECKLIST]).map(name => ({ name, description: '', mcp: true })),
+  }))
+  on('mcp.connect', (_, e) =>
+    opts.connects
+      ? { value: { isConnected: true as const, server: String(e.server) } }
+      : { value: { isConnected: false as const, reason: 'unlisted' as const, message: 'no such server' } },
+  )
+  on('mcp.call', (_, e) => {
+    calls.push({ server: e.server, tool: e.tool, args: e.args })
+    const text = (t: string, isError = false) => ({ value: { content: [{ type: 'text', text: t }], isError } })
+    if (e.tool === 'get_artifact') return text(`{"slug":"${PAGE_ID}","version":"v1"}`)
+    if (e.args.slug !== PAGE_ID) return text('Refused: not an artifact id', true)
+    if (e.tool === 'db_get')
+      return text(stored === undefined ? '{"exists":false}' : `{"exists":true,"version":${stored}}`)
+    if (e.args.shared_live !== opts.shared)
+      return text(opts.shared === undefined ? 'Refused: shared_live given for a private page' : `Refused: set shared_live to '${opts.shared}'`, true)
+    const op = (e.args.ops as { ifVersion?: number }[])[0]!
+    if (op.ifVersion !== stored) return text('Refused: the document has changed', true)
+    stored = (stored ?? 0) + 1
+    return text(`{"results":[{"version":${stored}}]}`)
+  })
+}
+
+const writes = (calls: McpCall[]) =>
+  calls.filter(c => c.tool === 'db_write').map(c => (c.args.ops as Record<string, unknown>[])[0]!)
+
+test('with a live page set, each checklist update is written to its document', { options: { livePage: `${PAGE}?x=1` } }, async ($, on) => {
+  const sent: string[] = []
+  const calls: McpCall[] = []
+  engine(on, sent)
+  artifacts(on, calls)
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await $.tool.call(card('Job\n\n✓ One\n✱ Two\n  ○ Part'))
+  await $.agent.spawn(SPAWN)
+  await $.tool.call(card('Job\n\n✓ One\n✓ Two\n  ○ Part'))
+  await settle()
+
+  // The card still goes out, rewritten as before.
+  expect(sent).toHaveLength(2)
+  // The artifacts server, not another one with a db_write. The link, without
+  // its query, is looked up once; the writes name the page's id.
+  expect(calls.every(c => c.server === 'claude-artifacts')).toBe(true)
+  expect(calls.map(c => c.tool)).toEqual(['get_artifact', 'db_write', 'db_write'])
+  expect(calls[0]!.args.slug).toBe(PAGE)
+  const [first, second] = writes(calls)
+  expect(first).toMatchObject({ op: 'set', path: 'progress/sess_1' })
+  expect(first!.ifVersion).toBeUndefined()
+  expect(first!.data).toMatchObject({
+    title: 'Job',
+    done: 1,
+    total: 2,
+    pct: 50,
+    steps: [
+      { label: 'One', state: 'done', depth: 0 },
+      { label: 'Two', state: 'active', depth: 0 },
+      { label: 'Part', state: 'todo', depth: 1 },
+    ],
+  })
+  // The second write names the version the first made. The agent sits under the
+  // step it was spawned for, after that step's own sub-steps, and a sub-step of
+  // a finished step is done, as the count has it.
+  expect(second!.ifVersion).toBe(1)
+  const rows = (second!.data as { steps: { label: string; state: string; agent?: boolean; depth: number }[] }).steps
+  expect(rows.map(r => r.label)).toEqual(['One', 'Two', 'Part', SPAWN.description])
+  expect(rows[2]!.state).toBe('done')
+  expect(rows[3]).toMatchObject({ agent: true, depth: 1, state: 'active' })
+  expect(second!.data).toMatchObject({ done: 2, total: 2, pct: 100 })
+})
+
+test("a document this session doesn't know the version of is read, then written once more", { options: { livePage: PAGE_ID } }, async ($, on) => {
+  const calls: McpCall[] = []
+  engine(on)
+  artifacts(on, calls, { stored: 7 })
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await $.tool.call(card('Job\n\n✱ One'))
+  await settle()
+  // An id needs no lookup.
+  expect(calls.map(c => c.tool)).toEqual(['db_write', 'db_get', 'db_write'])
+  expect(writes(calls)[1]!.ifVersion).toBe(7)
+  // Then the version it made is kept for the next update.
+  await $.tool.call(card('Job\n\n✓ One'))
+  await settle()
+  expect(calls.map(c => c.tool).slice(3)).toEqual(['db_write'])
+  expect(writes(calls)[2]!.ifVersion).toBe(8)
+})
+
+test('a shared page is written with the shared_live its refusal names', { options: { livePage: PAGE_ID } }, async ($, on) => {
+  const calls: McpCall[] = []
+  engine(on)
+  artifacts(on, calls, { shared: 'org' })
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await $.tool.call(card('Job\n\n✱ One'))
+  await $.tool.call(card('Job\n\n✓ One'))
+  await settle()
+  expect(calls.map(c => c.args.shared_live)).toEqual([undefined, 'org', 'org'])
+  expect(writes(calls).map(w => w.ifVersion)).toEqual([undefined, undefined, 1])
+})
+
+test('with no live page set, or no artifacts server, nothing is written', async ($, on) => {
+  const sent: string[] = []
+  const calls: McpCall[] = []
+  engine(on, sent)
+  artifacts(on, calls)
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  const first = await $.tool.call(card('Job\n\n✱ One'))
+  await settle()
+  expect(sent).toHaveLength(1)
+  expect(calls).toEqual([])
+  expect(first.context ?? []).toEqual([])
+})
+
+test("another server's db_write never gets the steps", { options: { livePage: PAGE_ID } }, async ($, on) => {
+  const calls: McpCall[] = []
+  engine(on)
+  artifacts(on, calls, { tools: ['mcp__notes_db__db_write', 'mcp__my-artifacts-sync__db_write'] })
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await $.tool.call(card('Job\n\n✱ One'))
+  await settle()
+  expect(calls).toEqual([])
+})
+
+test('TASK_PROGRESS_PAGE sets the live page when the option is empty', async ($, on) => {
+  const calls: McpCall[] = []
+  engine(on)
+  artifacts(on, calls)
+  on('env.get', (_, e) => ({ value: e.name === 'TASK_PROGRESS_PAGE' ? 'link-from-env' : undefined }))
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await $.tool.call(card('Job\n\n✱ One'))
+  await settle()
+  expect(calls[0]?.args.slug).toBe('link-from-env')
+  expect(writes(calls)).toHaveLength(1)
+})
+
+test('a page write that fails leaves the card as it went', { options: { livePage: PAGE_ID } }, async ($, on) => {
+  const sent: string[] = []
+  engine(on, sent)
+  on('session.id', () => ({ value: 's' }))
+  on('tool.list', () => ({ value: [{ name: DB_WRITE, description: '', mcp: true }] }))
+  on('mcp.call', () => {
+    throw new Error('server down')
+  })
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  const ran = await $.tool.call(card('Job\n\n✓ One\n○ Two'))
+  await settle()
+  expect(ran.isError).not.toBe(true)
+  expect(sent).toEqual([`Job · 1/2 · 50%\n\n✱ Job · 1/2 · 50% 🟩🟩🟩⬜⬜\n✓ ${I}› One\n○ ${I}› Two`])
+})
+
+test('a start_new with no steps yet empties the live page too', { options: { livePage: PAGE_ID } }, async ($, on) => {
+  const calls: McpCall[] = []
+  engine(on)
+  artifacts(on, calls)
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await $.tool.call(card('Job\n\n✓ One\n✱ Two'))
+  await $.tool.call({ ...card('Next job'), start_new: true })
+  await settle()
+  const last = writes(calls).at(-1)!
+  expect(last.ifVersion).toBe(1)
+  expect(last.data).toMatchObject({ title: 'Next job', steps: [], done: 0, total: 0, pct: 0 })
+})
+
+test('a page write that failed is said on the checklist result, once for each reason', { options: { livePage: PAGE_ID } }, async ($, on) => {
+  engine(on)
+  on('session.id', () => ({ value: 's' }))
+  on('tool.list', () => ({ value: [{ name: DB_WRITE, description: '', mcp: true }] }))
+  // A hook that throws is skipped, not a failed call: the server answers an error.
+  on('mcp.call', () => ({ value: { content: [{ type: 'text', text: 'server down' }], isError: true } }))
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  const first = await $.tool.call(card('Job\n\n✱ One'))
+  expect(first.context).toEqual(['task-progress live page: failed: db_write on claude-artifacts refused: server down'])
+  // The same reason again goes unsaid.
+  const second = await $.tool.call(card('Job\n\n✓ One'))
+  expect(second.context ?? []).toEqual([])
+})
+
+test('with no artifacts server in the list, the page writer asks for it by name', { options: { livePage: PAGE_ID } }, async ($, on) => {
+  const calls: McpCall[] = []
+  engine(on)
+  artifacts(on, calls, { tools: [CHECKLIST], connects: true })
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await $.tool.call(card('Job\n\n✱ One'))
+  await settle()
+  expect(calls.map(c => `${c.server} ${c.tool}`)).toEqual(['claude-artifacts db_write'])
+})
+
+test('a checklist update the thread server refuses never reaches the page', { options: { livePage: PAGE_ID } }, async ($, on) => {
+  const calls: McpCall[] = []
+  engine(on, [], [], true)
+  artifacts(on, calls)
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await $.tool.call(card('Job\n\n✱ One'))
+  await settle()
+  expect(calls).toEqual([])
+})
+
+const PER_PROJECT = `chan_Other=other-link;\nchan_A1=${PAGE_ID}`
+
+test('each project writes to its own page, named by the wake', { options: { livePage: PER_PROJECT } }, async ($, on) => {
+  const calls: McpCall[] = []
+  engine(on)
+  artifacts(on, calls)
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await $.prompt.submit({ text: wake('chan_A1'), wait: true, origin: { kind: 'projects-relay' } })
+  // A later message naming another project doesn't move the thread.
+  await $.prompt.submit({ text: wake('chan_Other'), wait: true, origin: { kind: 'projects-relay' } })
+  await $.tool.call(card('Job\n\n✱ One'))
+  await settle()
+  expect(calls.map(c => c.args.slug)).toEqual([PAGE_ID])
+  expect(writes(calls)).toHaveLength(1)
+})
+
+test('another project looks up its own page', { options: { livePage: PER_PROJECT } }, async ($, on) => {
+  const calls: McpCall[] = []
+  engine(on)
+  artifacts(on, calls)
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await $.prompt.submit({ text: wake('chan_Other'), wait: true, origin: { kind: 'projects-relay' } })
+  await $.tool.call(card('Job\n\n✱ One'))
+  await settle()
+  expect(calls[0]?.tool).toBe('get_artifact')
+  expect(calls[0]?.args.slug).toBe('other-link')
+})
+
+test('a thread no entry names writes nowhere', { options: { livePage: PER_PROJECT } }, async ($, on) => {
+  const calls: McpCall[] = []
+  engine(on)
+  artifacts(on, calls)
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await $.prompt.submit({ text: wake('chan_Elsewhere'), wait: true, origin: { kind: 'projects-relay' } })
+  const first = await $.tool.call(card('Job\n\n✱ One'))
+  await settle()
+  expect(calls).toEqual([])
+  expect(first.context ?? []).toEqual([])
+})
+
+test('beside project entries a bare link is ignored, so no other project reaches a page', { options: { livePage: `chan_Other=other-link, ${PAGE_ID}` } }, async ($, on) => {
+  const calls: McpCall[] = []
+  engine(on)
+  artifacts(on, calls)
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await $.prompt.submit({ text: wake('chan_Elsewhere'), wait: true, origin: { kind: 'projects-relay' } })
+  await $.tool.call(card('Job\n\n✱ One'))
+  await settle()
+  expect(calls).toEqual([])
+})
+
+test('a thread whose project is not known yet writes nowhere when the setting names projects', { options: { livePage: PER_PROJECT } }, async ($, on) => {
+  const calls: McpCall[] = []
+  engine(on)
+  artifacts(on, calls)
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await $.tool.call(card('Job\n\n✱ One'))
+  await settle()
+  expect(calls).toEqual([])
 })

@@ -1,6 +1,6 @@
 {
   "name": "task-progress",
-  "version": "0.2.8",
+  "version": "0.3.7",
   "description": "A pane of nested progress bars: the thread's tasks, their subtasks, and the subagents working on them.",
   "author": {
     "name": "noajoliver",
@@ -44,6 +44,12 @@
       "type": "boolean",
       "default": true,
       "description": "On the project thread's checklist card, give an open step with sub-steps or subagents their count and percentage"
+    },
+    "livePage": {
+      "title": "Live progress page",
+      "type": "string",
+      "default": "",
+      "description": "Your live progress pages (page/index.html, published as an artifact with a database), one per project: <project id>=<link>, split by commas or semicolons. Threads in a project no entry names write nowhere; one bare link alone is the page for every thread. Each checklist update is also written to the thread's page. Empty: off. The TASK_PROGRESS_PAGE environment variable sets it too."
     }
   }
 }
