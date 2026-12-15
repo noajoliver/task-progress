@@ -731,7 +731,8 @@ type PageCache = { page?: { link: string; slug: string; sharedLive?: string } }
 
 // Writes one update to the live page; answers how it went, in a few words.
 async function writePage($: PageDollar, data: PageDoc, option: string, cache: PageCache): Promise<string> {
-  const link = option !== '' ? option : ((await $.env.get('TASK_PROGRESS_PAGE')) ?? '')
+  // An environment the host won't read counts as unset.
+  const link = option !== '' ? option : ((await $.env.get('TASK_PROGRESS_PAGE').catch(() => undefined)) ?? '')
   if (link.trim() === '') return 'off (no livePage option or TASK_PROGRESS_PAGE)'
   let server = pickPageServer((await $.tool.list()).map(t => t.name))
   // A deferred server's tools may be missing from the list: ask for it by name.
