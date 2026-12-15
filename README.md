@@ -43,7 +43,9 @@ A project's chat can't show a thread's checklist card, but it can show a link to
 2. Set the mod's `livePage` option to the page's link, or set `TASK_PROGRESS_PAGE` in the environment the threads run in.
 3. Post the link once in the project chat, or pin it.
 
-From then on, each checklist update the main conversation sends is also written to the page's document for that session (`progress/<session id>`), through the artifacts server's `db_write`, with no prompt. The card goes out first; if the page write fails, the card is unchanged and the next update writes the page again. The page is private to you unless you share it.
+From then on, each checklist update the main conversation sends is also written to the page's document for that session (`progress/<session id>`), through the artifacts server's `db_write`, with no prompt. Only the artifacts server gets the steps, never another server's `db_write`. A link is turned into the page's id once per session with `get_artifact`; the id itself works too. The writes run behind the checklist call, one after another, so a slow server never holds the turn: the card goes out first, and if a page write fails, the next update writes the page again. A page you shared publicly is written with `shared_live: "public"`, as the artifacts server asks.
+
+Every thread that loads the mod with the same setting writes to the same page, whatever its project. The page is private to you unless you share it; before you share it, check that no other project's threads use that setting.
 
 ## Commands
 
