@@ -1,0 +1,587 @@
+import { atom, read, update } from 'claude-code'
+import type { Register } from 'claude-code'
+
+import type { Activity, AgentNode, Model, TaskNode, TaskStatus } from '../types'
+
+const PANE = 'task-progress'
+const TITLE = 'Progress'
+const MAIN = 'main'
+const EMPTY: Model = { tasks: [], agents: [], activity: {} }
+
+// Bump the tag when a node's fields change: it declines what an earlier
+// version stored, which outlives a reload.
+const model = atom({ plugin: 'task-progress', key: 'model' } as const, EMPTY, {
+  shape: 'model-1',
+})
+const hideDone = atom({ plugin: 'task-progress', key: 'hideDone' } as const, false)
+
+const NUDGE = `# Task progress pane
+
+This session shows a live tree of progress bars built from the task list, so keep the list true to the work:
+- Before multi-step work, plan it with TaskCreate, one task per step. Set a task to in_progress with TaskUpdate when you start it and to completed as soon as it is done.
+- When you break a task into smaller steps, give each step metadata {"parent": "<id of the task it belongs to>"} so it nests under that task. Nest as deep as the work goes.
+- A step much larger or smaller than its siblings may carry metadata {"weight": <number>}; 1 is the default.
+- Set the task you are working on to in_progress before you spawn subagents for it; their work then nests under it.`
+
+// ---- reading what the model wrote ------------------------------------------
+
+const isRecord = (x: unknown): x is Record<string, unknown> =>
+  typeof x === 'object' && x !== null && !Array.isArray(x)
+
+const metaOf = (x: unknown): Record<string, unknown> =>
+  isRecord(x) && isRecord(x.metadata) ? x.metadata : {}
+
+const PARENT_KEYS = ['parent', 'parentId', 'parentTaskId', 'parent_id', 'parent_task_id']
+
+const parentOf = (meta: Record<string, unknown>): string | undefined => {
+  for (const key of PARENT_KEYS) {
+    const value = meta[key]
+    if (typeof value === 'string' && value.trim() !== '') return value.trim()
+    if (typeof value === 'number' && Number.isFinite(value)) return String(value)
+  }
+  return undefined
+}
+
+const clearsParent = (meta: Record<string, unknown>): boolean =>
+  PARENT_KEYS.some(key => key in meta && meta[key] === null)
+
+const weightOf = (meta: Record<string, unknown>): number | undefined => {
+  const value = meta.weight
+  const n = typeof value === 'number' ? value : typeof value === 'string' ? Number(value) : NaN
+  return Number.isFinite(n) && n > 0 ? n : undefined
+}
+
+const taskIdOf = (result: unknown): string | undefined => {
+  if (!isRecord(result) || !isRecord(result.task)) return undefined
+  const id = result.task.id
+  return typeof id === 'string' ? id : typeof id === 'number' ? String(id) : undefined
+}
+
+const statusOf = (value: unknown): TaskStatus | 'deleted' | undefined =>
+  value === 'pending' || value === 'in_progress' || value === 'completed' || value === 'deleted'
+    ? value
+    : undefined
+
+// ---- changing the model ----------------------------------------------------
+
+const upsertTask = (m: Model, node: TaskNode): Model => ({
+  ...m,
+  tasks: m.tasks.some(t => t.id === node.id)
+    ? m.tasks.map(t => (t.id === node.id ? node : t))
+    : [...m.tasks, node],
+})
+
+const upsertAgent = (m: Model, node: AgentNode): Model => ({
+  ...m,
+  agents: m.agents.some(a => a.id === node.id)
+    ? m.agents.map(a => (a.id === node.id ? node : a))
+    : [...m.agents, node],
+})
+
+// A task first seen at an update: created before the mod loaded.
+const stub = (id: string, loop: string, now: number): TaskNode => ({
+  id,
+  subject: `Task ${id}`,
+  status: 'pending',
+  agentId: loop === MAIN ? undefined : loop,
+  createdAt: now,
+})
+
+type Change = {
+  subject?: string
+  activeForm?: string
+  status?: TaskStatus | 'deleted'
+  meta: Record<string, unknown>
+}
+
+const applyUpdate = (m: Model, id: string, loop: string, change: Change, now: number): Model => {
+  if (change.status === 'deleted') return { ...m, tasks: m.tasks.filter(t => t.id !== id) }
+  const before = m.tasks.find(t => t.id === id) ?? stub(id, loop, now)
+  const parent = parentOf(change.meta)
+  const status = change.status ?? before.status
+  const after: TaskNode = {
+    ...before,
+    subject: change.subject ?? before.subject,
+    activeForm: change.activeForm ?? before.activeForm,
+    status,
+    parentTask: clearsParent(change.meta) ? undefined : (parent ?? before.parentTask),
+    weight: weightOf(change.meta) ?? before.weight,
+    completedAt:
+      status === 'completed' ? (before.status === 'completed' ? before.completedAt : now) : undefined,
+  }
+  return upsertTask(m, after)
+}
+
+// TodoWrite replaces a loop's whole list: mirror it under ids of our own.
+const applyTodos = (m: Model, loop: string, todos: unknown, now: number): Model => {
+  if (!Array.isArray(todos)) return m
+  const prefix = `todo:${loop}:`
+  const old = m.tasks.filter(t => t.id.startsWith(prefix))
+  const fresh: TaskNode[] = []
+  todos.forEach((todo, i) => {
+    if (!isRecord(todo) || typeof todo.content !== 'string') return
+    const status: TaskStatus =
+      todo.status === 'completed' || todo.status === 'in_progress' ? todo.status : 'pending'
+    const was = old.find(t => t.subject === todo.content)
+    fresh.push({
+      id: `${prefix}${i}`,
+      subject: todo.content,
+      activeForm: typeof todo.activeForm === 'string' ? todo.activeForm : undefined,
+      status,
+      agentId: loop === MAIN ? undefined : loop,
+      createdAt: was?.createdAt ?? now,
+      completedAt: status === 'completed' ? (was?.completedAt ?? now) : undefined,
+    })
+  })
+  return { ...m, tasks: [...m.tasks.filter(t => !t.id.startsWith(prefix)), ...fresh] }
+}
+
+const bump = (was: Activity | undefined, tool: string, at: number): Activity => ({
+  tool,
+  calls: (was?.calls ?? 0) + 1,
+  at,
+})
+
+// The task a loop is working on: the last one it set to in_progress.
+const currentTaskOf = (m: Model, loop: string): string | undefined => {
+  const mine = m.tasks.filter(
+    t => (t.agentId ?? MAIN) === loop && t.status === 'in_progress' && !t.id.startsWith('todo:'),
+  )
+  return mine.at(-1)?.id
+}
+
+// ---- the tree and its measure ----------------------------------------------
+
+type Node =
+  | { kind: 'task'; task: TaskNode; children: Node[]; at: number }
+  | { kind: 'agent'; agent: AgentNode; children: Node[]; at: number }
+
+type Measure = { done: number; total: number; count: number; doneCount: number }
+const ZERO: Measure = { done: 0, total: 0, count: 0, doneCount: 0 }
+const plus = (a: Measure, b: Measure): Measure => ({
+  done: a.done + b.done,
+  total: a.total + b.total,
+  count: a.count + b.count,
+  doneCount: a.doneCount + b.doneCount,
+})
+
+const byTime = (a: Node, b: Node) => a.at - b.at
+
+const buildTree = (m: Model): Node[] => {
+  const taskIds = new Set(m.tasks.map(t => t.id))
+  const known = new Set(m.agents.map(a => a.id))
+  // An agent whose spawn the mod never saw (it loaded mid-session) still gets a node.
+  const ghosts: AgentNode[] = []
+  for (const t of m.tasks) {
+    if (t.agentId !== undefined && !known.has(t.agentId) && !ghosts.some(a => a.id === t.agentId)) {
+      ghosts.push({
+        id: t.agentId,
+        description: `agent ${t.agentId.slice(0, 8)}`,
+        subagentType: 'unknown',
+        status: 'running',
+        startedAt: t.createdAt,
+      })
+    }
+  }
+  const agents = [...m.agents, ...ghosts]
+  const agentIds = new Set(agents.map(a => a.id))
+  const hasParent = (t: TaskNode) =>
+    t.parentTask !== undefined && t.parentTask !== t.id && taskIds.has(t.parentTask)
+  const agentHasTask = (a: AgentNode) => a.parentTask !== undefined && taskIds.has(a.parentTask)
+  const agentHasAgent = (a: AgentNode) =>
+    a.parentAgentId !== undefined && agentIds.has(a.parentAgentId)
+
+  const visiting = new Set<string>()
+  const taskNode = (t: TaskNode): Node => {
+    const key = `t:${t.id}`
+    if (visiting.has(key)) return { kind: 'task', task: t, children: [], at: t.createdAt }
+    visiting.add(key)
+    const children = [
+      ...m.tasks.filter(c => c.id !== t.id && c.parentTask === t.id).map(taskNode),
+      ...agents.filter(a => a.parentTask === t.id).map(agentNode),
+    ].sort(byTime)
+    visiting.delete(key)
+    return { kind: 'task', task: t, children, at: t.createdAt }
+  }
+  const agentNode = (a: AgentNode): Node => {
+    const key = `a:${a.id}`
+    if (visiting.has(key)) return { kind: 'agent', agent: a, children: [], at: a.startedAt }
+    visiting.add(key)
+    const children = [
+      ...m.tasks.filter(t => t.agentId === a.id && !hasParent(t)).map(taskNode),
+      ...agents
+        .filter(b => b.id !== a.id && b.parentAgentId === a.id && !agentHasTask(b))
+        .map(agentNode),
+    ].sort(byTime)
+    visiting.delete(key)
+    return { kind: 'agent', agent: a, children, at: a.startedAt }
+  }
+
+  return [
+    ...m.tasks.filter(t => t.agentId === undefined && !hasParent(t)).map(taskNode),
+    ...agents.filter(a => !agentHasTask(a) && !agentHasAgent(a)).map(agentNode),
+  ].sort(byTime)
+}
+
+const measure = (n: Node): Measure => {
+  const below = n.children.map(measure).reduce(plus, ZERO)
+  if (n.kind === 'task') {
+    const w = n.task.weight ?? 1
+    if (n.children.length === 0) {
+      const isDone = n.task.status === 'completed'
+      return { done: isDone ? w : 0, total: w, count: 1, doneCount: isDone ? 1 : 0 }
+    }
+    // A parent closes everything beneath it; otherwise it is as far as they are,
+    // scaled to its own weight among its siblings.
+    if (n.task.status === 'completed')
+      return { done: w, total: w, count: below.count, doneCount: below.count }
+    const share = below.total > 0 ? below.done / below.total : 0
+    return { done: w * share, total: w, count: below.count, doneCount: below.doneCount }
+  }
+  if (n.children.length === 0) {
+    const isDone = n.agent.status === 'completed'
+    return { done: isDone ? 1 : 0, total: 1, count: 1, doneCount: isDone ? 1 : 0 }
+  }
+  if (n.agent.status === 'completed')
+    return { done: below.total, total: below.total, count: below.count, doneCount: below.count }
+  return below
+}
+
+type Row = { depth: number; node: Node; m: Measure }
+
+const flatten = (nodes: Node[], depth: number, hide: boolean, out: Row[]): void => {
+  for (const node of nodes) {
+    const isDone =
+      node.kind === 'task' ? node.task.status === 'completed' : node.agent.status === 'completed'
+    if (hide && isDone) continue
+    out.push({ depth, node, m: measure(node) })
+    flatten(node.children, depth + 1, hide, out)
+  }
+}
+
+const fit = (text: string, width: number): string => {
+  const room = Math.max(4, width)
+  return text.length <= room ? text : `${text.slice(0, room - 1)}…`
+}
+
+const percent = (m: Measure): number => (m.total > 0 ? Math.round((100 * m.done) / m.total) : 0)
+
+const agentsRunning = (m: Model): number => m.agents.filter(a => a.status === 'running').length
+
+const plural = (n: number, word: string): string => `${n} ${word}${n === 1 ? '' : 's'}`
+
+// ---- the mod ---------------------------------------------------------------
+
+export const register: Register = (on, options) => {
+  const flag = (name: string, fallback: boolean): boolean =>
+    typeof options[name] === 'boolean' ? (options[name] as boolean) : fallback
+  const autoOpen = flag('autoOpen', true)
+  const nudge = flag('nudge', true)
+  const band = flag('band', true)
+  const activity = flag('activity', true)
+
+  on('session.start', async ($, e, next) => {
+    await $.command.register({
+      name: 'task-progress',
+      description: 'Open the Progress pane; "clear" forgets the tree, "close" closes the pane',
+    })
+    if (autoOpen) void $.ui.open({ id: PANE, title: TITLE })
+
+    return next(e)
+  })
+
+  on('command.run', { command: 'task-progress' }, async ($, e) => {
+    const arg = e.args.trim().toLowerCase()
+    if (arg === 'clear' || arg === 'reset') {
+      await update($, model, () => EMPTY)
+      return { text: 'Task progress cleared.' }
+    }
+    if (arg === 'close') {
+      await $.ui.close({ id: PANE })
+      return { text: 'Progress pane closed.' }
+    }
+    const opened = await $.ui.open({ id: PANE, title: TITLE })
+
+    return {
+      text: opened.isPlaced
+        ? 'Progress pane opened.'
+        : `The Progress pane is waiting for room: ${opened.reason}`,
+    }
+  })
+
+  if (nudge) {
+    on('prompt.compose', async ($, e, next) => {
+      const { sections } = await next(e)
+
+      return {
+        sections: [...sections, { id: 'task-progress:nudge', text: NUDGE, scope: 'session' }],
+      }
+    })
+  }
+
+  // Every tool call: the loop's latest activity.
+  on('tool.call', async ($, e, next) => {
+    const isTaskTool =
+      e.tool === 'TaskCreate' || e.tool === 'TaskUpdate' || e.tool === 'TaskList' || e.tool === 'TaskGet'
+    if (activity && !isTaskTool) {
+      const loop = e.agentId ?? MAIN
+      const now = await $.clock.now()
+      await update($, model, m => ({
+        ...m,
+        activity: { ...m.activity, [loop]: bump(m.activity[loop], e.tool, now) },
+      }))
+    }
+
+    return next(e)
+  }).catch(($, e, next) => next(e))
+
+  on('tool.call', { tool: 'TaskCreate' }, async ($, e, next) => {
+    const ran = await next(e)
+    if (e.tool !== 'TaskCreate' || ran.deny !== undefined) return ran
+    const id = taskIdOf(ran.result)
+    if (id === undefined) return ran
+    const meta = metaOf(e)
+    const now = await $.clock.now()
+    const node: TaskNode = {
+      id,
+      subject: e.subject,
+      activeForm: e.activeForm,
+      status: 'pending',
+      agentId: e.agentId,
+      parentTask: parentOf(meta),
+      weight: weightOf(meta),
+      createdAt: now,
+    }
+    await update($, model, m => upsertTask(m, node))
+
+    return ran
+  }).catch(($, e, next) => next(e))
+
+  on('tool.call', { tool: 'TaskUpdate' }, async ($, e, next) => {
+    const ran = await next(e)
+    if (e.tool !== 'TaskUpdate' || ran.deny !== undefined) return ran
+    if (isRecord(ran.result) && ran.result.success === false) return ran
+    const loop = e.agentId ?? MAIN
+    const now = await $.clock.now()
+    const change: Change = {
+      subject: e.subject,
+      activeForm: e.activeForm,
+      status: statusOf(e.status),
+      meta: metaOf(e),
+    }
+    await update($, model, m => applyUpdate(m, e.taskId, loop, change, now))
+
+    return ran
+  }).catch(($, e, next) => next(e))
+
+  on('tool.call', { tool: 'TodoWrite' }, async ($, e, next) => {
+    const ran = await next(e)
+    if (e.tool !== 'TodoWrite' || ran.deny !== undefined) return ran
+    const loop = e.agentId ?? MAIN
+    const now = await $.clock.now()
+    await update($, model, m => applyTodos(m, loop, e.todos, now))
+
+    return ran
+  }).catch(($, e, next) => next(e))
+
+  on('agent.spawn', async ($, e, next) => {
+    const ran = await next(e)
+    if (ran.deny !== undefined || ran.agentId === undefined) return ran
+    const id = ran.agentId
+    const spawner = e.parentAgentId ?? MAIN
+    const now = await $.clock.now()
+    await update($, model, m =>
+      upsertAgent(m, {
+        id,
+        description: e.description || e.subagentType,
+        subagentType: e.subagentType,
+        parentAgentId: e.parentAgentId,
+        parentTask: currentTaskOf(m, spawner),
+        status: 'running',
+        startedAt: now,
+      }),
+    )
+
+    return ran
+  }).catch(($, e, next) => next(e))
+
+  on('agent.report', async ($, e, next) => {
+    const now = await $.clock.now()
+    await update($, model, m => ({
+      ...m,
+      agents: m.agents.map(a => (a.id === e.agentId ? { ...a, status: e.status, endedAt: now } : a)),
+    }))
+
+    return next(e)
+  }).catch(($, e, next) => next(e))
+
+  on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
+    const { Box, Text, Progress, Button } = $.ui.resolve(e)
+    const m = await read($, model)
+    const hide = await read($, hideDone)
+    const width = Math.max(20, e.props.bodyColumns)
+    const roots = buildTree(m)
+    const all = roots.map(measure).reduce(plus, ZERO)
+    const running = agentsRunning(m)
+
+    if (e.props.placement === 'widget') {
+      return (
+        <Box>
+          <Progress
+            label="Thread"
+            value={all.done}
+            max={all.total > 0 ? all.total : 1}
+            valueText={all.total > 0 ? `${percent(all)}%` : 'no tasks'}
+          />
+        </Box>
+      )
+    }
+
+    if (all.total === 0) {
+      return (
+        <Box flexDirection="column">
+          <Text bold>Thread progress</Text>
+          <Text dimColor>
+            No tasks yet. Bars appear once Claude plans work with the task list; subtasks nest
+            under their parent, and subagents under the task in progress.
+          </Text>
+        </Box>
+      )
+    }
+
+    const rows: Row[] = []
+    flatten(roots, 0, hide, rows)
+    const mainAct = m.activity[MAIN]
+    const barWidth = Math.max(8, width - 18)
+
+    const drawRow = (row: Row) => {
+      const indent = '  '.repeat(row.depth)
+      const key = row.node.kind === 'task' ? `t:${row.node.task.id}` : `a:${row.node.agent.id}`
+      if (row.node.kind === 'task') {
+        const t = row.node.task
+        const name = t.status === 'in_progress' && t.activeForm ? t.activeForm : t.subject
+        if (row.node.children.length > 0) {
+          return (
+            <Box key={key}>
+              <Progress
+                label={fit(`${indent}${name}`, barWidth)}
+                value={row.m.done}
+                max={row.m.total}
+                valueText={`${row.m.doneCount}/${row.m.count}`}
+              />
+            </Box>
+          )
+        }
+        if (t.status === 'in_progress') {
+          return (
+            <Box key={key}>
+              <Progress label={fit(`${indent}${name}`, barWidth)} />
+            </Box>
+          )
+        }
+        if (t.status === 'completed') {
+          return (
+            <Box key={key}>
+              <Text dimColor>{fit(`${indent}✓ ${t.subject}`, width)}</Text>
+            </Box>
+          )
+        }
+        return (
+          <Box key={key}>
+            <Text>{fit(`${indent}○ ${t.subject}`, width)}</Text>
+          </Box>
+        )
+      }
+      const a = row.node.agent
+      const name = `${indent}⤷ ${a.description}`
+      if (a.status === 'running') {
+        const act = m.activity[a.id]
+        return (
+          <Box key={key} flexDirection="column">
+            {row.node.children.length > 0 ? (
+              <Progress
+                label={fit(name, barWidth)}
+                value={row.m.done}
+                max={row.m.total}
+                valueText={`${row.m.doneCount}/${row.m.count}`}
+              />
+            ) : (
+              <Progress label={fit(name, barWidth)} />
+            )}
+            {activity && act !== undefined && (
+              <Text dimColor>{fit(`${indent}  ${act.tool} · ${plural(act.calls, 'call')}`, width)}</Text>
+            )}
+          </Box>
+        )
+      }
+      if (a.status === 'completed') {
+        return (
+          <Box key={key}>
+            <Text dimColor>{fit(`${indent}✓ ${a.description}`, width)}</Text>
+          </Box>
+        )
+      }
+      return (
+        <Box key={key}>
+          <Text color={a.status === 'failed' ? 'red' : undefined} dimColor={a.status === 'stopped'}>
+            {fit(`${indent}✗ ${a.description} (${a.status})`, width)}
+          </Text>
+        </Box>
+      )
+    }
+
+    return (
+      <Box flexDirection="column">
+        <Progress
+          label="Thread"
+          value={all.done}
+          max={all.total}
+          valueText={`${percent(all)}% · ${all.doneCount}/${all.count}`}
+        />
+        {activity && mainAct !== undefined && (
+          <Text dimColor>{fit(`now: ${mainAct.tool} · ${plural(mainAct.calls, 'call')}`, width)}</Text>
+        )}
+        <Box flexDirection="column" overflowY="scroll">
+          {rows.map(drawRow)}
+        </Box>
+        <Box gap={1}>
+          <Button
+            key="hide"
+            label={hide ? 'Show done' : 'Hide done'}
+            hotkey="h"
+            onPress={() => update($, hideDone, v => !v)}
+          />
+          <Button key="clear" label="Clear" hotkey="c" onPress={() => update($, model, () => EMPTY)} />
+          {running > 0 && <Text dimColor>{plural(running, 'agent')} running</Text>}
+        </Box>
+      </Box>
+    )
+  })
+
+  if (band) {
+    on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
+      if (e.props.hasSurvey) return next(e)
+      const m = await read($, model)
+      const all = buildTree(m).map(measure).reduce(plus, ZERO)
+      if (all.total === 0) return next(e)
+      const panes = await $.ui.panes()
+      if (panes.some(p => p.id === PANE && p.isPlaced && p.isShown)) return next(e)
+
+      const { Box, Text } = $.ui.resolve(e)
+      const width = Math.max(20, e.props.bodyColumns)
+      const cells = Math.max(5, Math.min(20, Math.floor(width / 4)))
+      const filled = Math.max(0, Math.min(cells, Math.round((cells * all.done) / all.total)))
+      const bar = '▰'.repeat(filled) + '▱'.repeat(cells - filled)
+      const running = agentsRunning(m)
+      const tail = running > 0 ? ` · ${plural(running, 'agent')} running` : ''
+
+      return (
+        <Box>
+          <Text dimColor>Progress </Text>
+          <Text>{bar}</Text>
+          <Text dimColor>{` ${percent(all)}% · ${all.doneCount}/${all.count} tasks${tail}`}</Text>
+        </Box>
+      )
+    })
+  }
+}

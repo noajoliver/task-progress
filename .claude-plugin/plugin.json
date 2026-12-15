@@ -1,0 +1,36 @@
+{
+  "name": "task-progress",
+  "version": "0.1.0",
+  "description": "A pane of nested progress bars: the thread's tasks, their subtasks, and the subagents working on them.",
+  "author": {
+    "name": "noajoliver",
+    "url": "https://github.com/noajoliver"
+  },
+  "types": "./types/index.d.ts",
+  "userConfig": {
+    "autoOpen": {
+      "title": "Open the pane at start",
+      "type": "boolean",
+      "default": true,
+      "description": "Open the Progress pane when a session starts"
+    },
+    "nudge": {
+      "title": "Coach Claude to plan with tasks",
+      "type": "boolean",
+      "default": true,
+      "description": "Ask Claude to plan with the task list and to nest subtasks with metadata.parent"
+    },
+    "band": {
+      "title": "Summary line above the prompt",
+      "type": "boolean",
+      "default": true,
+      "description": "Show a one-line summary above the prompt while the pane is not on screen"
+    },
+    "activity": {
+      "title": "Show tool activity",
+      "type": "boolean",
+      "default": true,
+      "description": "Show the latest tool call under the thread and under each running agent"
+    }
+  }
+}

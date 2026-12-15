@@ -1,0 +1,14 @@
+{
+  "name": "noajoliver",
+  "description": "Mods for Claude Code: task-progress, a pane of nested progress bars for the thread's tasks, subtasks and subagents.",
+  "owner": {
+    "name": "noajoliver",
+    "url": "https://github.com/noajoliver"
+  },
+  "plugins": [
+    {
+      "name": "task-progress",
+      "source": "./"
+    }
+  ]
+}

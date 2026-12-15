@@ -1,1 +1,64 @@
-# task-progress
+# Task progress
+
+A pane of nested progress bars for a Claude Code session: the whole thread at the top, each task of the task list beneath it, subtasks under the task they belong to, and every subagent under the task it was spawned for, with the subagent's own tasks under it.
+
+## What it draws
+
+- **Thread**: one bar for everything the session has planned, with a percentage and `done/total`.
+- **Tasks**: a task that has children is a bar; a leaf is a line with `○` (pending), a spinner (in progress) or `✓` (done).
+- **Subagents**: `⤷ description`, a bar while running with tasks of its own, a spinner while running without, `✓` once reported, `✗` when it failed or was stopped. Under a running agent, its latest tool call and call count.
+- **Band**: while the pane is not on screen, one line above the prompt: `Progress ▰▰▰▱▱ 60% · 3/5 tasks · 1 agent running`.
+
+Buttons at the bottom hide finished rows (`h`) or clear the tree (`c`).
+
+## How the tree is built
+
+- Every `TaskCreate` and `TaskUpdate` call in the session, the main conversation's and each subagent's, is observed as it runs. `TodoWrite` lists are mirrored too.
+- A task nests under another when it was created with `metadata.parent` (also read: `parentId`, `parentTaskId`) naming that task's id. `metadata.weight` makes a task count for more or less than its siblings; 1 is the default.
+- A subagent nests under the task that was in progress in the loop that spawned it. Its tasks nest under the agent.
+- Progress is weighted: a leaf counts its weight when completed; a parent is as far along as its children, scaled to its own weight; a completed parent closes everything beneath it. Agents are transparent: as far as their tasks are.
+
+A short system-prompt section asks Claude to plan multi-step work with the task list, to set `metadata.parent` when it breaks a task down, and to mark a task in progress before spawning subagents for it. Turn it off with the `nudge` option.
+
+## Commands
+
+- `/task-progress` opens the pane.
+- `/task-progress close` closes it.
+- `/task-progress clear` forgets the tree.
+
+## Options
+
+Set in the plugin's config menu or under `pluginConfigs.task-progress` in settings:
+
+| option | default | what it does |
+| --- | --- | --- |
+| `autoOpen` | true | open the pane when a session starts (it waits for a wide enough window) |
+| `nudge` | true | add the planning section to the system prompt |
+| `band` | true | show the summary line above the prompt while the pane is not on screen |
+| `activity` | true | show the latest tool call under the thread and each running agent |
+
+## Install
+
+At the prompt of a Claude Code terminal session:
+
+```
+/plugin install task-progress --marketplace noajoliver/task-progress
+```
+
+Or from a shell:
+
+```bash
+claude plugin install task-progress --marketplace noajoliver/task-progress
+```
+
+Answer `y` to add the marketplace, then pick a scope; the user scope makes it part of every session you start. In the desktop app, where `/plugin` does not run: click + next to the prompt box, then Plugins, Add marketplace with `noajoliver/task-progress`, then Add plugin.
+
+This repository is private, so an installer needs two things: an invitation to it on GitHub, and a git credential for github.com on their own computer (an SSH key, or `gh auth login` followed by `gh auth setup-git`). The install never prompts for one.
+
+The pane draws on the terminal, the desktop app, VS Code and the mobile apps; the desktop app also shows it as a widget.
+
+## Limits
+
+- The bar can move backwards: new tasks added mid-work grow the total.
+- Tasks created before the plugin loaded appear as `Task <id>` once they are updated.
+- Progress follows the task list, so a session where Claude never uses it shows only subagents and tool activity.

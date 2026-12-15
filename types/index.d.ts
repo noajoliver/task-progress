@@ -1,0 +1,47 @@
+export type TaskStatus = 'pending' | 'in_progress' | 'completed'
+
+/** One task of the session's task list, as the mod saw it created or updated. */
+export type TaskNode = {
+  id: string
+  subject: string
+  activeForm?: string
+  status: TaskStatus
+  /** The loop that created it: a subagent's id; absent for the main conversation. */
+  agentId?: string
+  /** The task it nests under, from the call's metadata (parent, parentId or parentTaskId). */
+  parentTask?: string
+  /** Relative size among its siblings, from metadata.weight; 1 when absent. */
+  weight?: number
+  createdAt: number
+  completedAt?: number
+}
+
+/** One subagent, from its spawn to its report. */
+export type AgentNode = {
+  id: string
+  description: string
+  subagentType: string
+  /** The loop that spawned it; absent when the main conversation did. */
+  parentAgentId?: string
+  /** The task in progress in the spawning loop when it started. */
+  parentTask?: string
+  status: 'running' | 'completed' | 'failed' | 'stopped'
+  startedAt: number
+  endedAt?: number
+}
+
+/** The latest tool call of one loop. */
+export type Activity = { tool: string; calls: number; at: number }
+
+export type Model = {
+  tasks: TaskNode[]
+  agents: AgentNode[]
+  /** By loop: 'main' or an agent id. */
+  activity: Record<string, Activity>
+}
+
+declare module 'claude-code' {
+  interface PluginState {
+    'task-progress': { model: Shaped<Model>; hideDone: boolean }
+  }
+}
