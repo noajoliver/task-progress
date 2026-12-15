@@ -660,11 +660,13 @@ const AGENT_STATE: Record<AgentNode['status'], PageRow['state']> = {
 const pageDoc = (m: Model, list: Checklist, ids: readonly string[], now: number): PageDoc => {
   const mine = subtree(m, ids)
   const pct = percent(buildTree(mine).map(measure).reduce(plus, ZERO))
-  const { count, doneCount } = leafCounts(list)
+  const { count, doneCount, closed } = leafCounts(list)
   const endsAt = blockEnds(list, ids)
   const steps: PageRow[] = []
-  for (const step of list.steps) {
-    steps.push({ label: step.subject, state: STEP_STATE[step.status], depth: step.depth })
+  for (const [i, step] of list.steps.entries()) {
+    // A step under a finished one is finished too, as the count has it.
+    const state = closed[i] ? 'done' : STEP_STATE[step.status]
+    steps.push({ label: step.subject, state, depth: step.depth })
     for (const at of endsAt.get(step.line) ?? []) {
       if (at.id === undefined) continue
       for (const a of mine.agents
@@ -689,20 +691,21 @@ const pageDoc = (m: Model, list: Checklist, ids: readonly string[], now: number)
   }
 }
 
-// The page's link as the person pasted it, cut to what db_write takes: the
-// artifact's url with no query or hash, or its bare slug.
+// The page's link as the person pasted it, with no query or hash: its id, or
+// a link that get_artifact turns into one.
 const pageSlug = (raw: string): string => raw.trim().replace(/[?#].*$/, '').replace(/\/+$/, '')
 
 // One session's document: progress/<session id>, the id cut to safe characters.
 const pageDocPath = (sessionId: string): string =>
   `progress/${sessionId.replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 120) || 'session'}`
 
-// The server that serves db_write, by its tools' names. The artifacts server's
-// wins where another also has one.
-const pickPageServer = (names: Iterable<string>): string | undefined => {
-  const servers = [...names].flatMap(n => /^mcp__(.+)__db_write$/.exec(n)?.slice(1, 2) ?? [])
-  return servers.find(s => /artifact/i.test(s)) ?? servers[0]
-}
+// The artifacts server, by its tools' names: the step text goes to no other
+// server, whatever tools it has.
+const pickPageServer = (names: Iterable<string>): string | undefined =>
+  [...names].flatMap(n => /^mcp__((?:claude[_-]ai[_-])?claude[_-]artifacts)__db_write$/i.exec(n)?.slice(1, 2) ?? [])[0]
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+const SLUG_FIELD = /"slug"\s*:\s*"([0-9a-f-]{36})"/i
 
 // A version number out of a db_write or db_get answer.
 const versionIn = (texts: string): number | undefined => {
@@ -918,6 +921,10 @@ export const register: Register = (on, options) => {
   const card = flag('checklist', true)
   const stepFigures = flag('subtaskProgress', true)
   const livePageOption = typeof options.livePage === 'string' ? options.livePage : ''
+  // The live page's writes, in order; its id once looked up; whether it is public.
+  let pageWork: Promise<void> = Promise.resolve()
+  let pageId: { link: string; slug: string } | undefined
+  let sharedLive = false
 
   on('session.start', async ($, e, next) => {
     await $.command.register({
@@ -1037,21 +1044,42 @@ export const register: Register = (on, options) => {
     } catch {
       // The card went out; the mirror catches up at the next update.
     }
-    // The live page: the main loop's list, once the card went out. A failure
-    // here leaves the card as it went; the next update writes the page again.
+    // The live page: the main loop's list, once the card went out. It runs
+    // behind the call, one write after another, so a slow server never holds the
+    // turn; a failure leaves the card as it went, and the next update writes again.
     if (loop === MAIN && list.steps.length > 0) {
-      try {
-        const slug = pageSlug(livePageOption !== '' ? livePageOption : ((await $.env.get('TASK_PROGRESS_PAGE')) ?? ''))
-        const server = slug === '' ? undefined : pickPageServer((await $.tool.list()).map(t => t.name))
-        if (server !== undefined) {
+      const data = pageDoc(applied.m, list, applied.ids, now)
+      pageWork = pageWork
+        .then(async () => {
+          const link = livePageOption !== '' ? livePageOption : ((await $.env.get('TASK_PROGRESS_PAGE')) ?? '')
+          if (link.trim() === '') return
+          const server = pickPageServer((await $.tool.list()).map(t => t.name))
+          if (server === undefined) return
+          // db_get takes the artifact's id only, so a link is looked up once.
+          if (pageId === undefined || pageId.link !== link) {
+            const raw = pageSlug(link)
+            if (UUID.test(raw)) pageId = { link, slug: raw }
+            else {
+              const got = await $.mcp.call(server, 'get_artifact', { slug: raw })
+              const slug = got.isError ? undefined : SLUG_FIELD.exec(textOf(got))?.[1]
+              if (slug === undefined) return
+              pageId = { link, slug }
+            }
+          }
+          const { slug } = pageId
           const path = pageDocPath(await $.session.id())
-          const data = pageDoc(applied.m, list, applied.ids, now)
           const write = (ifVersion: number | undefined) =>
             $.mcp.call(server, 'db_write', {
               slug,
               ops: [{ op: 'set', path, data, ...(ifVersion === undefined ? {} : { ifVersion }) }],
+              ...(sharedLive ? { shared_live: 'public' } : {}),
             })
           let wrote = await write((await read($, pageVersion))[path])
+          // A page shared publicly takes writes only when they say so.
+          if (wrote.isError && !sharedLive && /shared_live/.test(textOf(wrote))) {
+            sharedLive = true
+            wrote = await write((await read($, pageVersion))[path])
+          }
           // A version this session doesn't know (a reload, or a first write over
           // an earlier run's document): read the one stored and write once more.
           if (wrote.isError) {
@@ -1063,10 +1091,11 @@ export const register: Register = (on, options) => {
             const { [path]: _, ...rest } = v
             return version === undefined ? rest : { ...rest, [path]: version }
           })
-        }
-      } catch {
-        // The page is a second view; the card is the one that must go out.
-      }
+        })
+        .catch(() => {
+          // The page is a second view; the card is the one that must go out.
+        })
+      void pageWork
     }
 
     return ran

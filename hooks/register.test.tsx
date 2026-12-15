@@ -862,13 +862,24 @@ test("an agent's own tasks count on the card, and go with it when the list chang
 // ---- the live page ----------------------------------------------------------
 
 const PAGE = 'https://claude.ai/artifact/AbC123'
+const PAGE_ID = '22092edc-679e-4734-bbaf-a7c998ff87c1'
 const DB_WRITE = 'mcp__claude-artifacts__db_write'
 
 type McpCall = { server: string; tool: string; args: Record<string, unknown> }
 
-// The artifacts server beneath the page writer: answers db_write with the next
-// version, or refuses one whose ifVersion isn't the stored one; db_get reads it.
-const artifacts = (on: On, calls: McpCall[], opts: { stored?: number; tools?: string[] } = {}) => {
+// The page writes run behind the checklist call: let them finish.
+const settle = async () => {
+  for (let i = 0; i < 500; i++) await Promise.resolve()
+}
+
+// The artifacts server beneath the page writer: get_artifact gives the page's
+// id, db_write answers with the next version or refuses one whose ifVersion
+// isn't the stored one, and db_get, which takes the id only, reads it.
+const artifacts = (
+  on: On,
+  calls: McpCall[],
+  opts: { stored?: number; tools?: string[]; isPublic?: boolean } = {},
+) => {
   let stored = opts.stored
   on('session.id', () => ({ value: 'sess/1' }))
   on('tool.list', () => ({
@@ -877,8 +888,11 @@ const artifacts = (on: On, calls: McpCall[], opts: { stored?: number; tools?: st
   on('mcp.call', (_, e) => {
     calls.push({ server: e.server, tool: e.tool, args: e.args })
     const text = (t: string, isError = false) => ({ value: { content: [{ type: 'text', text: t }], isError } })
+    if (e.tool === 'get_artifact') return text(`{"slug":"${PAGE_ID}","version":"v1"}`)
+    if (e.args.slug !== PAGE_ID) return text('Refused: not an artifact id', true)
     if (e.tool === 'db_get')
       return text(stored === undefined ? '{"exists":false}' : `{"exists":true,"version":${stored}}`)
+    if (opts.isPublic && e.args.shared_live !== 'public') return text("Refused: set shared_live to 'public'", true)
     const op = (e.args.ops as { ifVersion?: number }[])[0]!
     if (op.ifVersion !== stored) return text('Refused: the document has changed', true)
     stored = (stored ?? 0) + 1
@@ -897,12 +911,16 @@ test('with a live page set, each checklist update is written to its document', {
   await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
   await $.tool.call(card('Job\n\n✓ One\n✱ Two\n  ○ Part'))
   await $.agent.spawn(SPAWN)
-  await $.tool.call(card('Job\n\n✓ One\n✓ Two\n  ✓ Part'))
+  await $.tool.call(card('Job\n\n✓ One\n✓ Two\n  ○ Part'))
+  await settle()
 
   // The card still goes out, rewritten as before.
   expect(sent).toHaveLength(2)
-  // The artifacts server, not another one with a db_write; the link without its query.
-  expect(calls.every(c => c.server === 'claude-artifacts' && c.args.slug === PAGE)).toBe(true)
+  // The artifacts server, not another one with a db_write. The link, without
+  // its query, is looked up once; the writes name the page's id.
+  expect(calls.every(c => c.server === 'claude-artifacts')).toBe(true)
+  expect(calls.map(c => c.tool)).toEqual(['get_artifact', 'db_write', 'db_write'])
+  expect(calls[0]!.args.slug).toBe(PAGE)
   const [first, second] = writes(calls)
   expect(first).toMatchObject({ op: 'set', path: 'progress/sess_1' })
   expect(first!.ifVersion).toBeUndefined()
@@ -916,37 +934,65 @@ test('with a live page set, each checklist update is written to its document', {
       { label: 'Part', state: 'todo', depth: 1 },
     ],
   })
-  // The second write names the version the first made, and the agent sits
-  // under the step it was spawned for, after that step's own sub-steps.
+  // The second write names the version the first made. The agent sits under the
+  // step it was spawned for, after that step's own sub-steps, and a sub-step of
+  // a finished step is done, as the count has it.
   expect(second!.ifVersion).toBe(1)
-  const rows = (second!.data as { steps: { label: string; agent?: boolean; depth: number }[] }).steps
+  const rows = (second!.data as { steps: { label: string; state: string; agent?: boolean; depth: number }[] }).steps
   expect(rows.map(r => r.label)).toEqual(['One', 'Two', 'Part', SPAWN.description])
-  expect(rows[3]).toMatchObject({ agent: true, depth: 1 })
+  expect(rows[2]!.state).toBe('done')
+  expect(rows[3]).toMatchObject({ agent: true, depth: 1, state: 'active' })
   expect(second!.data).toMatchObject({ done: 2, total: 2 })
 })
 
-test("a document this session doesn't know the version of is read, then written once more", { options: { livePage: PAGE } }, async ($, on) => {
+test("a document this session doesn't know the version of is read, then written once more", { options: { livePage: PAGE_ID } }, async ($, on) => {
   const calls: McpCall[] = []
   engine(on)
   artifacts(on, calls, { stored: 7 })
   await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
   await $.tool.call(card('Job\n\n✱ One'))
+  await settle()
+  // An id needs no lookup.
   expect(calls.map(c => c.tool)).toEqual(['db_write', 'db_get', 'db_write'])
   expect(writes(calls)[1]!.ifVersion).toBe(7)
   // Then the version it made is kept for the next update.
   await $.tool.call(card('Job\n\n✓ One'))
+  await settle()
   expect(calls.map(c => c.tool).slice(3)).toEqual(['db_write'])
   expect(writes(calls)[2]!.ifVersion).toBe(8)
 })
 
-test('with no live page set, nothing is written', async ($, on) => {
+test('a page shared publicly is written with shared_live', { options: { livePage: PAGE_ID } }, async ($, on) => {
+  const calls: McpCall[] = []
+  engine(on)
+  artifacts(on, calls, { isPublic: true })
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await $.tool.call(card('Job\n\n✱ One'))
+  await $.tool.call(card('Job\n\n✓ One'))
+  await settle()
+  expect(calls.map(c => c.args.shared_live)).toEqual([undefined, 'public', 'public'])
+  expect(writes(calls).map(w => w.ifVersion)).toEqual([undefined, undefined, 1])
+})
+
+test('with no live page set, or no artifacts server, nothing is written', async ($, on) => {
   const sent: string[] = []
   const calls: McpCall[] = []
   engine(on, sent)
   artifacts(on, calls)
   await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
   await $.tool.call(card('Job\n\n✱ One'))
+  await settle()
   expect(sent).toHaveLength(1)
+  expect(calls).toEqual([])
+})
+
+test("another server's db_write never gets the steps", { options: { livePage: PAGE_ID } }, async ($, on) => {
+  const calls: McpCall[] = []
+  engine(on)
+  artifacts(on, calls, { tools: ['mcp__notes_db__db_write', 'mcp__my-artifacts-sync__db_write'] })
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await $.tool.call(card('Job\n\n✱ One'))
+  await settle()
   expect(calls).toEqual([])
 })
 
@@ -954,13 +1000,15 @@ test('TASK_PROGRESS_PAGE sets the live page when the option is empty', async ($,
   const calls: McpCall[] = []
   engine(on)
   artifacts(on, calls)
-  on('env.get', (_, e) => ({ value: e.name === 'TASK_PROGRESS_PAGE' ? 'slug-from-env' : undefined }))
+  on('env.get', (_, e) => ({ value: e.name === 'TASK_PROGRESS_PAGE' ? 'link-from-env' : undefined }))
   await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
   await $.tool.call(card('Job\n\n✱ One'))
-  expect(calls[0]?.args.slug).toBe('slug-from-env')
+  await settle()
+  expect(calls[0]?.args.slug).toBe('link-from-env')
+  expect(writes(calls)).toHaveLength(1)
 })
 
-test('a page write that fails leaves the card as it went', { options: { livePage: PAGE } }, async ($, on) => {
+test('a page write that fails leaves the card as it went', { options: { livePage: PAGE_ID } }, async ($, on) => {
   const sent: string[] = []
   engine(on, sent)
   on('session.id', () => ({ value: 's' }))
@@ -970,6 +1018,7 @@ test('a page write that fails leaves the card as it went', { options: { livePage
   })
   await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
   const ran = await $.tool.call(card('Job\n\n✓ One\n○ Two'))
+  await settle()
   expect(ran.isError).not.toBe(true)
   expect(sent).toEqual([`Job · 1/2 · 50%\n\n✱ Job · 1/2 · 50% 🟩🟩🟩⬜⬜\n✓ ${I}› One\n○ ${I}› Two`])
 })
