@@ -32,6 +32,26 @@ const BAND = {
 
 const PROVIDER = { plugin: 'engine', tier: 'core' } as const
 
+const CHECKLIST = 'mcp__claude-code-remote__send_message'
+
+// A checklist update as a project thread's session sends it.
+const card = (message: string) =>
+  ({
+    tool: CHECKLIST,
+    session_id: '@parent',
+    visibility: 'posted_to_shared_channel',
+    live_status: 'update',
+    message,
+  }) as const
+
+const COMPOSE = {
+  model: 'm',
+  promptModel: 'm',
+  surfaces: [],
+  outputStyle: null,
+  traits: [],
+} as const
+
 const SURFACES = ['terminal', 'desktop', 'vscode', 'mobile'] as const
 
 // A bar's label and figure, however the surface reports a Progress: as an element
@@ -45,7 +65,7 @@ const barText = async (ui: Pick<Mounted, 'find' | 'findAll'>, label: RegExp) => 
 }
 
 // The engine beneath the plugin: each hook here answers for it.
-const engine = (on: On) => {
+const engine = (on: On, sent: string[] = []) => {
   let n = 0
   let t = 1_700_000_000_000
   on('clock.now', () => ({ value: t++ }))
@@ -57,6 +77,7 @@ const engine = (on: On) => {
     if (e.tool === 'TaskCreate') return { result: { task: { id: String(++n), subject: e.subject } } }
     if (e.tool === 'TaskUpdate')
       return { result: { success: true, taskId: e.taskId, updatedFields: ['status'] } }
+    if (e.tool === CHECKLIST && typeof e.message === 'string') sent.push(e.message)
     return { result: {} }
   })
   on('agent.spawn', () => ({ model: 'm', agentId: 'agent-1' }))
@@ -332,3 +353,108 @@ test('Clear asks once more before it forgets the tree', async ($, on) => {
   expect(await ui.find({ type: 'Text', text: /No tasks yet/ })).toBeDefined()
   await ui.unmount()
 })
+
+test('a checklist update gets its summary and the agents under their steps', async ($, on) => {
+  const sent: string[] = []
+  engine(on, sent)
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await $.tool.call(card('Build the parser\n\n✓ Read the spec\n✱ Write the tokenizer\n○ Ship it'))
+  expect(sent[0]).toBe('Build the parser · 1/3 · 33%\n\n✓ Read the spec\n✱ Write the tokenizer\n○ Ship it')
+
+  // An agent spawned now nests under the step in progress, with its sub-steps.
+  await $.agent.spawn(SPAWN)
+  await $.tool.call(
+    card('Build the parser\n\n✓ Read the spec\n✱ Write the tokenizer\n  ✓ Numbers\n  ✱ Strings\n○ Ship it'),
+  )
+  expect(sent[1]).toBe(
+    [
+      'Build the parser · 2/4 · 44%',
+      '',
+      '✓ Read the spec',
+      '✱ Write the tokenizer',
+      '  ✱ ⤷ Helper',
+      '  ✓ Numbers',
+      '  ✱ Strings',
+      '○ Ship it',
+    ].join('\n'),
+  )
+
+  // Once it reports, the next update shows it done. What the mod wrote earlier
+  // (the summary, the agent's line) is read as the mod's, not as steps.
+  await $.agent.report({
+    agentId: 'agent-1',
+    subagentType: 'general-purpose',
+    provider: PROVIDER,
+    status: 'failed',
+    text: 'x',
+  })
+  await $.tool.call(card(sent[1]!))
+  expect(sent[2]).toBe(
+    sent[1]!.replace('2/4 · 44%', '2/4 · 56%').replace('  ✱ ⤷ Helper', '  ✗ ⤷ Helper (failed)'),
+  )
+
+  // The pane draws the same steps.
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await barText(ui, /Write the tokenizer/)).toBe('Write the tokenizer 1/2')
+  expect((await ui.find({ type: 'Text', text: /Ship it/ }))?.text).toMatch(/○ Ship it/)
+  await ui.unmount()
+})
+
+test('a checklist with a new header starts a new list', async ($, on) => {
+  const sent: string[] = []
+  engine(on, sent)
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await $.tool.call(card('First job\n\n✓ One\n✱ Two'))
+  await $.agent.spawn(SPAWN)
+  await $.agent.report({
+    agentId: 'agent-1',
+    subagentType: 'general-purpose',
+    provider: PROVIDER,
+    status: 'completed',
+    text: 'x',
+  })
+  await $.tool.call(card('Second job\n\n✱ Two'))
+  expect(sent[1]).toBe('Second job · 0/1 · 0%\n\n✱ Two')
+
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await ui.find({ type: 'Text', text: /One/ })).toBeUndefined()
+  expect(await ui.find({ type: 'Text', text: /Helper/ })).toBeUndefined()
+  await ui.unmount()
+})
+
+test('a message that is not a checklist update goes as it was written', async ($, on) => {
+  const sent: string[] = []
+  engine(on, sent)
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await $.tool.call({ ...card('Done\n\n✓ All of it'), live_status: undefined })
+  await $.tool.call(card('No steps here'))
+  expect(sent).toEqual(['Done\n\n✓ All of it', 'No steps here'])
+})
+
+test('with the checklist option off, updates go as written', { options: { checklist: false } }, async ($, on) => {
+  const sent: string[] = []
+  engine(on, sent)
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await $.tool.call(card('Job\n\n✓ One\n○ Two'))
+  expect(sent).toEqual(['Job\n\n✓ One\n○ Two'])
+})
+
+test('a session with the checklist and no task list is coached to use the checklist', async ($, on) => {
+  on('prompt.compose', () => ({ sections: [{ id: 'intro', text: 'hi', scope: 'shared' }] }))
+  const thread = await $.prompt.compose({ ...COMPOSE, tools: ['Agent', CHECKLIST] })
+  expect(thread.sections[1]?.text).toMatch(/^# Task progress in the checklist/)
+  expect(thread.sections[1]?.text).not.toMatch(/TaskCreate/)
+
+  const both = await $.prompt.compose({ ...COMPOSE, tools: ['TaskCreate', CHECKLIST] })
+  expect(both.sections[1]?.text).toMatch(/TaskCreate/)
+})
+
+test(
+  'with the checklist option off, a project thread gets no nudge',
+  { options: { checklist: false } },
+  async ($, on) => {
+    on('prompt.compose', () => ({ sections: [{ id: 'intro', text: 'hi', scope: 'shared' }] }))
+    const { sections } = await $.prompt.compose({ ...COMPOSE, tools: [CHECKLIST] })
+    expect(sections.map(s => s.id)).toEqual(['intro'])
+  },
+)

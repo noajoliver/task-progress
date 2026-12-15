@@ -1,7 +1,7 @@
 import { atom, read, update } from 'claude-code'
 import type { Register } from 'claude-code'
 
-import type { Activity, AgentNode, Model, TaskNode, TaskStatus } from '../types'
+import type { Activity, AgentNode, ChecklistState, Model, TaskNode, TaskStatus } from '../types'
 
 const PANE = 'task-progress'
 const TITLE = 'Progress'
@@ -16,6 +16,12 @@ const model = atom({ plugin: 'task-progress', key: 'model' } as const, EMPTY, {
 const hideDone = atom({ plugin: 'task-progress', key: 'hideDone' } as const, false)
 // The Clear button asks once more before it forgets the tree.
 const confirmClear = atom({ plugin: 'task-progress', key: 'confirmClear' } as const, false)
+// The checklist mirrored last: its header, and a number that grows with each new list.
+const checklist = atom(
+  { plugin: 'task-progress', key: 'checklist' } as const,
+  { header: '', list: 0 } satisfies ChecklistState,
+  { shape: 'checklist-1' },
+)
 
 const NUDGE = `# Task progress pane
 
@@ -24,6 +30,17 @@ This session shows a live tree of progress bars built from the task list, so kee
 - When you break a task into smaller steps, give each step metadata {"parent": "<id of the task it belongs to>"} so it nests under that task. Nest as deep as the work goes.
 - A step much larger or smaller than its siblings may carry metadata {"weight": <number>}; 1 is the default.
 - Set the task you are working on to in_progress before you spawn subagents for it; their work then nests under it.`
+
+// A project thread's checklist card: the one view of progress its person sees.
+const CHECKLIST_TOOL = 'mcp__claude-code-remote__send_message'
+
+const CHECKLIST_NUDGE = `# Task progress in the checklist
+
+This session has no task list. Its progress shows in the thread's checklist card (${CHECKLIST_TOOL} with live_status "update"), and the task-progress mod adds to each of your updates: a done/total summary on the header line, and a "⤷" line for each subagent under the step it was spawned for. So:
+- Mark the step you are on ✱ and update the checklist before you spawn subagents for it; they then show under it.
+- Break a large step into sub-steps on their own lines, indented two spaces under it, each with its own ✓, ✱ or ○.
+- Update the checklist again when a subagent reports, so the card shows it finished.
+- Leave the summary and the "⤷" lines out of your own updates: the mod writes them.`
 
 // ---- reading what the model wrote ------------------------------------------
 
@@ -148,6 +165,175 @@ const applyTodos = (m: Model, loop: string, todos: unknown, now: number): Model 
     })
   }
   return { ...m, tasks: [...m.tasks.filter(t => !t.id.startsWith(prefix)), ...fresh] }
+}
+
+// ---- the project thread's checklist ----------------------------------------
+
+// A step line: an indent, then ✓ (done), ✱ (in progress) or ○ (pending), the whole
+// line possibly in bold (the step just finished).
+const STEP = /^(\s*)(?:\*\*)?\s*([✓✱○])\s+(.+?)\s*(?:\*\*)?\s*$/
+// What the mod adds, so that a list it rewrote reads as its writer wrote it.
+const SUMMARY = /\s+·\s+\d+\/\d+\s+·\s+\d+%$/
+const AGENT_MARK = '⤷'
+const AGENT_LINE = /^\s*(?:\*\*)?\s*[✓✱○✗]\s+⤷\s/
+
+type Step = { line: number; depth: number; status: TaskStatus; subject: string }
+// headerLine: the index of the header in lines, -1 when the list has none.
+type Checklist = { header: string; headerLine: number; lines: string[]; steps: Step[] }
+
+const STEP_STATUS: Record<string, TaskStatus> = {
+  '✓': 'completed',
+  '✱': 'in_progress',
+  '○': 'pending',
+}
+
+const parseChecklist = (text: string): Checklist => {
+  const lines = text.split('\n')
+  let header = ''
+  let headerLine = -1
+  const steps: Step[] = []
+  lines.forEach((raw, line) => {
+    if (AGENT_LINE.test(raw)) return
+    const match = STEP.exec(raw)
+    if (match === null) {
+      if (headerLine === -1 && raw.trim() !== '' && steps.length === 0) {
+        header = raw.trim().replace(SUMMARY, '')
+        headerLine = line
+      }
+      return
+    }
+    const [, indent = '', mark = '', subject = ''] = match
+    steps.push({
+      line,
+      depth: Math.floor(indent.replace(/\t/g, '  ').length / 2),
+      status: STEP_STATUS[mark] ?? 'pending',
+      subject,
+    })
+  })
+  return { header, headerLine, lines, steps }
+}
+
+const checklistPrefix = (loop: string, list: number) => `check:${loop}:${list}:`
+
+// The ids of a list's steps, in order: a step keeps its id while its text and
+// its parent stay the same, so the agents under it stay put.
+const stepIds = (m: Model, prefix: string, steps: Step[]): string[] => {
+  const old = m.tasks.filter(t => t.id.startsWith(prefix))
+  let next = old.reduce((n, t) => {
+    const k = Number(t.id.slice(prefix.length))
+    return Number.isInteger(k) && k >= n ? k + 1 : n
+  }, 0)
+  const taken = new Set<string>()
+  const ids: string[] = []
+  const stack: { depth: number; id: string }[] = []
+  for (const step of steps) {
+    while (stack.length > 0 && stack[stack.length - 1]!.depth >= step.depth) stack.pop()
+    const parent = stack[stack.length - 1]?.id
+    const was = old.find(t => t.subject === step.subject && t.parentTask === parent && !taken.has(t.id))
+    const id = was?.id ?? `${prefix}${next++}`
+    taken.add(id)
+    ids.push(id)
+    stack.push({ depth: step.depth, id })
+  }
+  return ids
+}
+
+// Mirror a checklist into the model. A new header starts a new list: the old
+// list's steps go, with the agents that ended under them.
+const applyChecklist = (
+  m: Model,
+  state: ChecklistState,
+  loop: string,
+  list: Checklist,
+  now: number,
+): { m: Model; state: ChecklistState; ids: string[] } => {
+  const isNew = state.header !== '' && list.header !== '' && list.header !== state.header
+  const next: ChecklistState = {
+    header: list.header !== '' ? list.header : state.header,
+    list: isNew ? state.list + 1 : state.list,
+  }
+  const loopPrefix = `check:${loop}:`
+  const prefix = checklistPrefix(loop, next.list)
+  const gone = new Set(
+    m.tasks.filter(t => t.id.startsWith(loopPrefix) && !t.id.startsWith(prefix)).map(t => t.id),
+  )
+  const base: Model = {
+    ...m,
+    tasks: m.tasks.filter(t => !gone.has(t.id)),
+    agents: m.agents.filter(
+      a => a.status === 'running' || a.parentTask === undefined || !gone.has(a.parentTask),
+    ),
+  }
+  const ids = stepIds(base, prefix, list.steps)
+  const fresh: TaskNode[] = list.steps.map((step, i) => {
+    const id = ids[i]!
+    const was = base.tasks.find(t => t.id === id)
+    let parent: string | undefined
+    for (let j = i - 1; j >= 0; j--)
+      if (list.steps[j]!.depth < step.depth) {
+        parent = ids[j]
+        break
+      }
+    return {
+      id,
+      subject: step.subject,
+      status: step.status,
+      agentId: loop === MAIN ? undefined : loop,
+      parentTask: parent,
+      createdAt: was?.createdAt ?? now,
+      startedAt:
+        step.status === 'in_progress' && was?.status !== 'in_progress' ? now : was?.startedAt,
+      completedAt: step.status === 'completed' ? (was?.completedAt ?? now) : undefined,
+    }
+  })
+  return {
+    m: { ...base, tasks: [...base.tasks.filter(t => !t.id.startsWith(prefix)), ...fresh] },
+    state: next,
+    ids,
+  }
+}
+
+const AGENT_STEP: Record<AgentNode['status'], string> = {
+  running: '✱',
+  completed: '✓',
+  failed: '✗',
+  stopped: '✗',
+}
+
+// The checklist as the card shows it: the header with the list's summary, and
+// under each step the agents spawned for it. The writer's own lines stay as written.
+// ids: the steps' ids, in order, as applyChecklist gave them.
+const renderChecklist = (m: Model, list: Checklist, ids: readonly string[]): string => {
+  const own = new Set(ids)
+  const mine: Model = {
+    tasks: m.tasks.filter(t => own.has(t.id)),
+    agents: m.agents.filter(a => a.parentTask !== undefined && own.has(a.parentTask)),
+    activity: {},
+  }
+  const all = buildTree(mine).map(measure).reduce(plus, ZERO)
+  const stepAt = new Map(list.steps.map((step, i) => [step.line, { step, id: ids[i] }]))
+
+  const out: string[] = []
+  list.lines.forEach((raw, line) => {
+    if (AGENT_LINE.test(raw)) return
+    if (line === list.headerLine) {
+      const summary = all.count > 0 ? ` · ${all.doneCount}/${all.count} · ${percent(all)}%` : ''
+      out.push(`${list.header}${summary}`)
+      return
+    }
+    out.push(raw)
+    const at = stepAt.get(line)
+    if (at?.id === undefined) return
+    const id = at.id
+    const indent = '  '.repeat(at.step.depth + 1)
+    for (const a of mine.agents
+      .filter(a => a.parentTask === id)
+      .sort((x, y) => x.startedAt - y.startedAt)) {
+      const failed = a.status === 'failed' || a.status === 'stopped' ? ` (${a.status})` : ''
+      out.push(fit(`${indent}${AGENT_STEP[a.status]} ${AGENT_MARK} ${a.description}${failed}`, 60))
+    }
+  })
+  return out.join('\n')
 }
 
 const bump = (was: Activity | undefined, tool: string, at: number): Activity => ({
@@ -327,6 +513,7 @@ export const register: Register = (on, options) => {
   const nudge = flag('nudge', true)
   const band = flag('band', true)
   const activity = flag('activity', true)
+  const card = flag('checklist', true)
 
   on('session.start', async ($, e, next) => {
     await $.command.register({
@@ -362,11 +549,38 @@ export const register: Register = (on, options) => {
   if (nudge) {
     on('prompt.compose', async ($, e, next) => {
       const { sections } = await next(e)
+      // A project thread has the checklist and no task list: coach the checklist.
+      const isChecklist = e.tools.includes(CHECKLIST_TOOL) && !e.tools.includes('TaskCreate')
+      if (isChecklist && !card) return { sections }
+      const text = isChecklist ? CHECKLIST_NUDGE : NUDGE
 
       return {
-        sections: [...sections, { id: 'task-progress:nudge', text: NUDGE, scope: 'session' }],
+        sections: [...sections, { id: 'task-progress:nudge', text, scope: 'session' }],
       }
     })
+  }
+
+  // Each checklist update: mirror its steps, and send the card the list with its
+  // summary and the agents under their steps.
+  if (card) {
+    on('tool.call', { tool: CHECKLIST_TOOL }, async ($, e, next) => {
+      if (e.tool !== CHECKLIST_TOOL || e.live_status !== 'update' || typeof e.message !== 'string')
+        return next(e)
+      const loop = e.agentId ?? MAIN
+      const list = parseChecklist(e.message)
+      if (list.steps.length === 0) return next(e)
+      const now = await $.clock.now()
+      const applied = applyChecklist(await read($, model), await read($, checklist), loop, list, now)
+      const ran = await next({ ...e, message: renderChecklist(applied.m, list, applied.ids) })
+      if (ran.deny !== undefined || ran.isError === true) return ran
+      await update($, model, m => {
+        const again = applyChecklist(m, applied.state, loop, list, now)
+        return again.m
+      })
+      await update($, checklist, () => applied.state)
+
+      return ran
+    }).catch(($, e, next) => next(e))
   }
 
   // Every tool call: the loop's latest activity.
