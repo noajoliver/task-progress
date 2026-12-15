@@ -786,6 +786,20 @@ async function writePage($: PageDollar, data: PageDoc, option: string, cache: Pa
     : `written to ${path} on ${server}`
 }
 
+// A line in task-progress-livepage.log, in the working directory, for a live
+// page that stays empty with nothing said: each step of a checklist call.
+async function diag($: Pick<EngineInterface, 'fs' | 'clock'>, text: string): Promise<void> {
+  try {
+    const at = new Date(await $.clock.now()).toISOString()
+    const was = await $.fs.read(DIAG_FILE).catch(() => '')
+    await $.fs.write(DIAG_FILE, `${was.slice(-20000)}${at} ${text}\n`)
+  } catch {
+    // The log is for a test; the call goes ahead without it.
+  }
+}
+
+const DIAG_FILE = 'task-progress-livepage.log'
+
 const bump = (was: Activity | undefined, tool: string, at: number): Activity => ({
   tool,
   calls: (was?.calls ?? 0) + 1,
@@ -1107,19 +1121,13 @@ export const register: Register = (on, options) => {
       return next(e)
     }
     const { applied, now, rewritten } = prepared
-    const ran = await next(rewritten)
-    if (ran.deny !== undefined || ran.isError === true) return ran
-    try {
-      await update($, model, m => applyChecklist(m, applied.state, loop, list, now).m)
-      await update($, checklist, s => ({ ...s, [loop]: applied.state }))
-    } catch {
-      // The card went out; the mirror catches up at the next update.
-    }
-    // The live page: the main loop's list, once the card went out. The call
-    // waits for the write, but no more than PAGE_WAIT; a write still going on
-    // then finishes behind it. A failure leaves the card as it went, and is said
-    // on the call's result, once for each new reason, so it can be fixed.
+    await diag($, `checklist call: tool ${String(call.tool)}, loop ${loop}, ${list.steps.length} steps, livePage option ${livePageOption === '' ? 'empty' : 'set'}`)
+    // The live page: the main loop's list, written before the card goes out, so
+    // nothing after the call decides whether it is written. The call waits for
+    // the write, but no more than PAGE_WAIT; a write still going on then
+    // finishes behind it. Each new outcome is said on the call's result.
     // A start_new with no steps yet empties the page's card too.
+    let pageNote: string | undefined
     if (loop === MAIN && (list.steps.length > 0 || startNew)) {
       const work = (pageWork = pageWork.then(
         () =>
@@ -1133,19 +1141,23 @@ export const register: Register = (on, options) => {
         () => new Promise<string>(() => {}),
       )
       const outcome = await Promise.race([work, waited])
-      try {
-        $.ui.log(`task-progress live page: ${outcome}`, { to: 'debug' })
-      } catch {
-        // The log is a nicety.
-      }
+      await diag($, `live page: ${outcome}`)
       // Every new outcome is said, a first write and a page left off included,
       // so a page that stays empty says why; the same outcome again goes unsaid.
-      const isNew = outcome !== reportedOutcome
+      if (outcome !== reportedOutcome) pageNote = `task-progress live page: ${outcome}`
       reportedOutcome = outcome
-      if (isNew && ran.deny === undefined)
-        return { ...ran, context: [...(ran.context ?? []), `task-progress live page: ${outcome}`] }
     }
-
+    const ran = await next(rewritten)
+    await diag($, `card sent: ${ran.deny !== undefined ? 'denied' : ran.isError === true ? 'error' : 'ok'}`)
+    if (ran.deny !== undefined || ran.isError === true) return ran
+    try {
+      await update($, model, m => applyChecklist(m, applied.state, loop, list, now).m)
+      await update($, checklist, s => ({ ...s, [loop]: applied.state }))
+    } catch {
+      // The card went out; the mirror catches up at the next update.
+    }
+    if (pageNote !== undefined)
+      return { ...ran, context: [...(ran.context ?? []), pageNote] }
     return ran
   }).catch(($, e, next) => next(e))
 
