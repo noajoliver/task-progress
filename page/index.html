@@ -23,6 +23,7 @@ li.active .m{color:var(--red)}li.active .t{font-weight:600}
 li.stopped .m{color:var(--red)}
 li.agent .t{font-size:14px}
 li .n{font-size:13px;color:var(--grey);white-space:nowrap}
+section.stale{opacity:.55}section.stale .fill{background:var(--grey)}
 #empty{color:var(--grey);padding:24px 0}
 @media(prefers-reduced-motion:reduce){.fill{transition:none}}
 </style></head><body>
@@ -45,8 +46,12 @@ const card=d=>{
     const pad=(Number(s.depth)||0)*24;
     return `<li class="${st}${s.agent?' agent':''}" style="padding-inline-start:${pad}px"><span class="m">${s.agent?'⤷':mark[st]}</span><span class="t">${esc(s.label)}</span><span class="n">${esc(s.note)}</span></li>`;
   }).join('');
-  const meta=(total?`${done} of ${total} steps done`:'')+(d.updatedAt?` · updated ${esc(time(d.updatedAt))}`:'');
-  return `<section><header><div class="pct">${pct}%</div><h2>${esc(d.title||'Progress')}</h2><div class="meta">${meta}</div></header><div class="bar"><div class="fill" style="width:${pct}%"></div></div><ol>${rows}</ol></section>`;
+  // A thread that stopped short of done with no update for 30 minutes is shown
+  // as stopped: its last state stays, greyed, so a lost thread doesn't look busy.
+  const age=Date.now()-new Date(d.updatedAt).getTime();
+  const stale=pct<100&&age>30*60*1000;
+  const meta=(total?`${done} of ${total} steps done`:'')+(d.updatedAt?` · ${stale?'no update since':'updated'} ${esc(time(d.updatedAt))}`:'');
+  return `<section${stale?' class="stale"':''}><header><div class="pct">${pct}%</div><h2>${esc(d.title||'Progress')}</h2><div class="meta">${meta}</div></header><div class="bar"><div class="fill" style="width:${pct}%"></div></div><ol>${rows}</ol></section>`;
 };
 (async()=>{
   const t=setTimeout(()=>{$('empty').textContent='Still connecting. Progress appears here once the page can reach its data.'},10000);

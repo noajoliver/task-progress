@@ -72,7 +72,7 @@ const barText = async (ui: Pick<Mounted, 'find' | 'findAll'>, label: RegExp) => 
 }
 
 // The engine beneath the plugin: each hook here answers for it.
-const engine = (on: On, sent: string[] = [], calls: Record<string, unknown>[] = []) => {
+const engine = (on: On, sent: string[] = [], calls: Record<string, unknown>[] = [], refuseChecklist = false) => {
   let n = 0
   let t = 1_700_000_000_000
   on('clock.now', () => ({ value: t++ }))
@@ -86,8 +86,10 @@ const engine = (on: On, sent: string[] = [], calls: Record<string, unknown>[] = 
       return { result: { success: true, taskId: e.taskId, updatedFields: ['status'] } }
     // The unfiltered event's type lists the built-in tools, none with these fields.
     const call = e as Record<string, unknown>
-    if (String(call.tool).endsWith('__update_progress_checklist') && typeof call.text === 'string')
+    if (String(call.tool).endsWith('__update_progress_checklist') && typeof call.text === 'string') {
+      if (refuseChecklist) return { isError: true as const, result: 'refused' }
       sent.push(call.text)
+    }
     if (call.tool === LEGACY && typeof call.message === 'string') sent.push(call.message)
     calls.push(call)
     return { result: {} }
@@ -934,6 +936,7 @@ test('with a live page set, each checklist update is written to its document', {
     title: 'Job',
     done: 1,
     total: 2,
+    pct: 50,
     steps: [
       { label: 'One', state: 'done', depth: 0 },
       { label: 'Two', state: 'active', depth: 0 },
@@ -948,7 +951,7 @@ test('with a live page set, each checklist update is written to its document', {
   expect(rows.map(r => r.label)).toEqual(['One', 'Two', 'Part', SPAWN.description])
   expect(rows[2]!.state).toBe('done')
   expect(rows[3]).toMatchObject({ agent: true, depth: 1, state: 'active' })
-  expect(second!.data).toMatchObject({ done: 2, total: 2 })
+  expect(second!.data).toMatchObject({ done: 2, total: 2, pct: 100 })
 })
 
 test("a document this session doesn't know the version of is read, then written once more", { options: { livePage: PAGE_ID } }, async ($, on) => {
@@ -990,10 +993,7 @@ test('with no live page set, or no artifacts server, nothing is written', async 
   await settle()
   expect(sent).toHaveLength(1)
   expect(calls).toEqual([])
-  // Said once, so a page that stays empty says why.
-  expect(first.context).toEqual(['task-progress live page: off (no livePage option or TASK_PROGRESS_PAGE)'])
-  const second = await $.tool.call(card('Job\n\n✓ One'))
-  expect(second.context ?? []).toEqual([])
+  expect(first.context ?? []).toEqual([])
 })
 
 test("another server's db_write never gets the steps", { options: { livePage: PAGE_ID } }, async ($, on) => {
@@ -1030,10 +1030,7 @@ test('a page write that fails leaves the card as it went', { options: { livePage
   const ran = await $.tool.call(card('Job\n\n✓ One\n○ Two'))
   await settle()
   expect(ran.isError).not.toBe(true)
-  // The card goes out, its title row saying the build and why the page failed.
-  expect(sent).toHaveLength(1)
-  expect(sent[0]).toMatch(/^Job · 1\/2 · 50%\n\n✱ Job · 1\/2 · 50% 🟩🟩🟩⬜⬜ · v\d+\.\d+\.\d+ · page failed: .+\n✓ /)
-  expect(sent[0]!.endsWith(`\n✓ ${I}› One\n○ ${I}› Two`)).toBe(true)
+  expect(sent).toEqual([`Job · 1/2 · 50%\n\n✱ Job · 1/2 · 50% 🟩🟩🟩⬜⬜\n✓ ${I}› One\n○ ${I}› Two`])
 })
 
 test('a start_new with no steps yet empties the live page too', { options: { livePage: PAGE_ID } }, async ($, on) => {
@@ -1071,4 +1068,14 @@ test('with no artifacts server in the list, the page writer asks for it by name'
   await $.tool.call(card('Job\n\n✱ One'))
   await settle()
   expect(calls.map(c => `${c.server} ${c.tool}`)).toEqual(['claude-artifacts db_write'])
+})
+
+test('a checklist update the thread server refuses never reaches the page', { options: { livePage: PAGE_ID } }, async ($, on) => {
+  const calls: McpCall[] = []
+  engine(on, [], [], true)
+  artifacts(on, calls)
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await $.tool.call(card('Job\n\n✱ One'))
+  await settle()
+  expect(calls).toEqual([])
 })
