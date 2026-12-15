@@ -1023,3 +1023,16 @@ test('a page write that fails leaves the card as it went', { options: { livePage
   expect(ran.isError).not.toBe(true)
   expect(sent).toEqual([`Job · 1/2 · 50%\n\n✱ Job · 1/2 · 50% 🟩🟩🟩⬜⬜\n✓ ${I}› One\n○ ${I}› Two`])
 })
+
+test('a start_new with no steps yet empties the live page too', { options: { livePage: PAGE_ID } }, async ($, on) => {
+  const calls: McpCall[] = []
+  engine(on)
+  artifacts(on, calls)
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await $.tool.call(card('Job\n\n✓ One\n✱ Two'))
+  await $.tool.call({ ...card('Next job'), start_new: true })
+  await settle()
+  const last = writes(calls).at(-1)!
+  expect(last.ifVersion).toBe(1)
+  expect(last.data).toMatchObject({ title: 'Next job', steps: [], done: 0, total: 0, pct: 0 })
+})

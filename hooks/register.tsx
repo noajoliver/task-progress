@@ -1049,7 +1049,8 @@ export const register: Register = (on, options) => {
     // The live page: the main loop's list, once the card went out. It runs
     // behind the call, one write after another, so a slow server never holds the
     // turn; a failure leaves the card as it went, and the next update writes again.
-    if (loop === MAIN && list.steps.length > 0) {
+    // A start_new with no steps yet empties the page's card too.
+    if (loop === MAIN && (list.steps.length > 0 || startNew)) {
       const data = pageDoc(applied.m, list, applied.ids, now)
       pageWork = pageWork
         .then(async () => {
