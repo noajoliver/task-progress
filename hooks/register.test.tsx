@@ -474,7 +474,8 @@ test('the title row is done once every step is and no agent runs; with no header
   engine(on, sent)
   await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
   await $.tool.call(card('Job\n\n✓ One\n✓ Two'))
-  expect(sent[0]).toBe(`Job · 2/2 · 100%\n\n✓ Job · 2/2 · 100% 🟩🟩🟩🟩🟩\n✓ ${I}› One\n✓ ${I}› Two`)
+  // Once all is done the title row goes last, where the folded card shows it.
+  expect(sent[0]).toBe(`Job · 2/2 · 100%\n\n✓ ${I}› One\n✓ ${I}› Two\n✓ Job · 2/2 · 100% 🟩🟩🟩🟩🟩`)
   await $.tool.call(card('Job\n\n○ One\n○ Two'))
   expect(sent[1]).toBe(`Job · 0/2 · 0%\n\n○ Job · 0/2 · 0% ⬜⬜⬜⬜⬜\n○ ${I}› One\n○ ${I}› Two`)
   // The card read back as the mod wrote it gives the same card.
@@ -678,6 +679,13 @@ test('a step keeps its agents when only its bold or spacing changes', async ($, 
   await $.tool.call(card('Job\n\n✓ Write the tokenizer'))
   // The title row stays in progress while an agent runs.
   expect(sent[2]).toBe(`Job · 1/1 · 100%\n\n✱ Job · 1/1 · 100% 🟩🟩🟩🟩🟩\n✓ ${I}› Write the tokenizer\n  ✱ ${I}${I}⤷ Helper`)
+  // Once it ends, the done title row goes last, below the last step's agents,
+  // and the card read back as the mod wrote it gives the same card.
+  await $.agent.report({ agentId: 'agent-1', subagentType: 'general-purpose', provider: PROVIDER, status: 'completed', text: 'x' })
+  await $.tool.call(card('Job\n\n✓ Write the tokenizer'))
+  expect(sent[3]).toBe(`Job · 1/1 · 100%\n\n✓ ${I}› Write the tokenizer\n  ✓ ${I}${I}⤷ Helper\n✓ Job · 1/1 · 100% 🟩🟩🟩🟩🟩`)
+  await $.tool.call(card(sent[3]!))
+  expect(sent[4]).toBe(sent[3])
 })
 
 test("a subagent's checklist leaves the main conversation's alone", async ($, on) => {

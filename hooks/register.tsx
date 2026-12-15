@@ -520,6 +520,10 @@ const renderChecklist = (m: Model, list: Checklist, ids: readonly string[]): str
   const titleRow = `${titleMark} ${list.header}${summary} ${bar}`
   const stepAt = new Map(list.steps.map(step => [step.line, step]))
   const firstStep = list.steps[0]?.line
+  const lastStep = list.steps[list.steps.length - 1]?.line
+  // The card sorts its rows by state and, folded, shows the last ones, so once
+  // every step is done the title row goes last, where the folded card still shows it.
+  const titleLast = hasTitle && allDone
   const out: string[] = []
   list.lines.forEach((raw, line) => {
     if (AGENT_LINE.test(raw) || TITLE_ROW.test(raw)) return
@@ -532,7 +536,7 @@ const renderChecklist = (m: Model, list: Checklist, ids: readonly string[]): str
       out.push(raw)
       return
     }
-    if (line === firstStep && hasTitle) out.push(titleRow)
+    if (line === firstStep && hasTitle && !titleLast) out.push(titleRow)
     // The writer's line as written, with an indent and a "›" per level before
     // its text (and, with no title row, the summary on the first step), in place
     // of any the mod wrote there before.
@@ -559,6 +563,7 @@ const renderChecklist = (m: Model, list: Checklist, ids: readonly string[]): str
         )
       }
     }
+    if (line === lastStep && titleLast) out.push(titleRow)
   })
   return out.join('\n')
 }
