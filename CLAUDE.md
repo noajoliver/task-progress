@@ -1,0 +1,64 @@
+# task-progress
+
+A Claude Code mod: a pane of nested progress bars for a session's tasks,
+subtasks and subagents. The code is in `hooks/register.tsx`, its tests in
+`hooks/register.test.tsx`, and the manifests in `.claude-plugin/`.
+
+Mods can't be loaded or run in a claude.ai project thread. Trying the mod
+needs Claude Code in the terminal, the Code tab of Claude Desktop, or Cowork.
+
+## Pull requests
+
+Scope:
+- One pull request does one thing its title can name: a feature part, a fix
+  or a decision.
+- A pull request that changes a decision updates this file in the same
+  change. Calls Claude made while building go in the body under "Calls to
+  confirm", for the owner to accept or overrule.
+
+Branches and commits:
+- Cloud sessions work on their thread's `claude/...` branch, restarted from
+  main after a merge and never force-pushed while its pull request is open.
+- Commit messages read `Area: what is now true`
+  ("Pane: finished rows stay hidden after a clear"). A fix from review names
+  whose finding it was.
+- Merge with a merge commit, so each commit's message reaches main.
+
+Opening:
+- The tests pass and the code type-checks: `claude plugin test .` runs the
+  mod's tests, and `claude plugin validate .` checks `plugin.json`,
+  `marketplace.json` and `hooks/hooks.json`. No secrets or real user data in
+  the diff.
+- A change to the mod's behavior, options or install steps updates
+  `README.md`. A change users should pick up bumps `version` in
+  `.claude-plugin/plugin.json`.
+- The body follows `.github/pull_request_template.md`. Numbers are reported as
+  measured.
+- Before opening, Claude runs its `/code-review` on the diff at the level the
+  change calls for, fixes what is real, and reports the level and findings
+  under "Checks". The level is the highest one that any part of the change
+  matches:
+  - `low`: docs, comments, config and manifest values.
+  - `medium`: most fixes and small features.
+  - `high`: changes to the hooks (`hooks/register.tsx`, `hooks/hooks.json`)
+    or anything touching permissions.
+
+  When review fixes rework the design rather than patch it, run it again at
+  the same level before asking for the merge go-ahead.
+- Open ready for review, not as a draft. Assign the owner (`noajoliver`).
+  Pull requests are opened under the owner's own account, where GitHub
+  refuses a review request, so assigning is enough.
+
+Review:
+- Claude may push fixes for review findings and CI failures to a pull
+  request's own branch without asking. A change of scope, or of a decision
+  the owner made, is the owner's call.
+- Root-cause rule: when a later round finds the same kind of problem as an
+  earlier one, fix the rule in one place, with one test that catches every
+  site, rather than patch one more site.
+
+Merging:
+- Ready to merge means the tests pass, every review comment is answered, and
+  the calls to confirm are answered.
+- Claude then asks the owner for the go-ahead and merges only once given, for
+  that pull request.
