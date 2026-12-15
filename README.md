@@ -35,6 +35,16 @@ A Claude Code Projects thread, whether it runs in the cloud or on your computer 
 
 Turn it off with the `checklist` option.
 
+## Live page in the project chat
+
+A project's chat can't show a thread's checklist card, but it can show a link to a page that keeps itself up to date. `page/index.html` is that page: one card per thread, each with its bar, its nested steps and its agents, redrawn as each thread updates its checklist, with no turn of the project's coordinator spent on it.
+
+1. Publish `page/index.html` as an artifact of your own, and give it a database (`db` capability, read `view`, write `admin`). Asking Claude in a thread to publish it does both.
+2. Set the mod's `livePage` option to the page's link, or set `TASK_PROGRESS_PAGE` in the environment the threads run in.
+3. Post the link once in the project chat, or pin it.
+
+From then on, each checklist update the main conversation sends is also written to the page's document for that session (`progress/<session id>`), through the artifacts server's `db_write`, with no prompt. The card goes out first; if the page write fails, the card is unchanged and the next update writes the page again. The page is private to you unless you share it.
+
 ## Commands
 
 - `/task-progress` (or `/task-progress open`) opens the pane.
@@ -53,6 +63,7 @@ Set in the plugin's config menu or under `pluginConfigs.task-progress` in settin
 | `activity` | true | show the latest tool call under the thread and each running agent |
 | `checklist` | true | in a project thread, add the summary and the subagents to each checklist update |
 | `subtaskProgress` | true | in a project thread, give each open step with sub-steps or subagents their count and percentage |
+| `livePage` | (empty) | link of your live progress page; each checklist update is also written there (see Live page). `TASK_PROGRESS_PAGE` sets it too |
 
 ## Install
 

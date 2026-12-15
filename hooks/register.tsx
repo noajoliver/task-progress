@@ -22,6 +22,11 @@ const checklist = atom(
   {} as Record<string, ChecklistState>,
   { shape: 'checklist-1' },
 )
+// The live page's document versions, by path: db_write needs the one it replaces.
+const pageVersion = atom(
+  { plugin: 'task-progress', key: 'pageVersion' } as const,
+  {} as Record<string, number>,
+)
 
 const NUDGE = `# Task progress pane
 
@@ -477,6 +482,44 @@ const AGENT_STEP: Record<AgentNode['status'], string> = {
   stopped: '✓',
 }
 
+// The count is of the steps with no sub-steps, as the card lists them; a step
+// under a finished one is finished too (closed). The percentage weighs the agents in.
+const leafCounts = (list: Checklist): { count: number; doneCount: number; closed: boolean[] } => {
+  let count = 0
+  let doneCount = 0
+  const closed: boolean[] = []
+  list.steps.forEach((step, i) => {
+    let parent = -1
+    for (let j = i - 1; j >= 0; j--)
+      if (list.steps[j]!.depth < step.depth) {
+        parent = j
+        break
+      }
+    closed[i] = step.status === 'completed' || (parent >= 0 && closed[parent] === true)
+    const isLeaf = list.steps[i + 1] === undefined || list.steps[i + 1]!.depth <= step.depth
+    if (!isLeaf) return
+    count++
+    if (closed[i]) doneCount++
+  })
+  return { count, doneCount, closed }
+}
+
+// A step's agents go after its own sub-steps: at the line of the last step in
+// its block, the deeper step's agents before its parent's.
+const blockEnds = (
+  list: Checklist,
+  ids: readonly string[],
+): Map<number, { step: Step; id: string | undefined }[]> => {
+  const endsAt = new Map<number, { step: Step; id: string | undefined }[]>()
+  list.steps.forEach((step, i) => {
+    let last = i
+    while (list.steps[last + 1] !== undefined && list.steps[last + 1]!.depth > step.depth) last++
+    const end = list.steps[last]!.line
+    endsAt.set(end, [{ step, id: ids[i] }, ...(endsAt.get(end) ?? [])])
+  })
+  return endsAt
+}
+
 // The checklist as the card shows it: the header with the list's summary, and
 // under each step the agents spawned for it. The writer's own lines stay as written,
 // but for a "›" per level and the summary on the first step.
@@ -498,33 +541,8 @@ const renderChecklist = (
     n.children.forEach(index)
   }
   roots.forEach(index)
-  // The count is of the steps with no sub-steps, as the card lists them; a step
-  // under a finished one is finished too. The percentage weighs the agents in.
-  let count = 0
-  let doneCount = 0
-  const closed: boolean[] = []
-  list.steps.forEach((step, i) => {
-    let parent = -1
-    for (let j = i - 1; j >= 0; j--)
-      if (list.steps[j]!.depth < step.depth) {
-        parent = j
-        break
-      }
-    closed[i] = step.status === 'completed' || (parent >= 0 && closed[parent] === true)
-    const isLeaf = list.steps[i + 1] === undefined || list.steps[i + 1]!.depth <= step.depth
-    if (!isLeaf) return
-    count++
-    if (closed[i]) doneCount++
-  })
-  // A step's agents go after its own sub-steps: at the line of the last step in
-  // its block, the deeper step's agents before its parent's.
-  const endsAt = new Map<number, { step: Step; id: string | undefined }[]>()
-  list.steps.forEach((step, i) => {
-    let last = i
-    while (list.steps[last + 1] !== undefined && list.steps[last + 1]!.depth > step.depth) last++
-    const end = list.steps[last]!.line
-    endsAt.set(end, [{ step, id: ids[i] }, ...(endsAt.get(end) ?? [])])
-  })
+  const { count, doneCount, closed } = leafCounts(list)
+  const endsAt = blockEnds(list, ids)
 
   const pct = percent(all)
   const summary = ` · ${doneCount}/${count} · ${pct}%`
@@ -599,6 +617,102 @@ const renderChecklist = (
   })
   return out.join('\n')
 }
+
+
+// ---- the live page ---------------------------------------------------------
+// A project's chat can't show a thread's card, but an artifact page can: the
+// page in page/index.html reads one document per session from its database and
+// redraws as each changes. With livePage set (or TASK_PROGRESS_PAGE), each
+// checklist update is also written there, through the artifacts server's db_write.
+
+type PageRow = {
+  label: string
+  state: 'done' | 'active' | 'todo' | 'stopped'
+  depth: number
+  agent?: true
+  note?: string
+}
+
+type PageDoc = {
+  title: string
+  updatedAt: string
+  pct: number
+  done: number
+  total: number
+  steps: PageRow[]
+}
+
+const STEP_STATE: Record<TaskStatus, PageRow['state']> = {
+  completed: 'done',
+  in_progress: 'active',
+  pending: 'todo',
+}
+
+const AGENT_STATE: Record<AgentNode['status'], PageRow['state']> = {
+  running: 'active',
+  completed: 'done',
+  failed: 'stopped',
+  stopped: 'stopped',
+}
+
+// The list as the page shows it: every step at its own depth, with the agents
+// spawned for it after its block, as on the card.
+const pageDoc = (m: Model, list: Checklist, ids: readonly string[], now: number): PageDoc => {
+  const mine = subtree(m, ids)
+  const pct = percent(buildTree(mine).map(measure).reduce(plus, ZERO))
+  const { count, doneCount } = leafCounts(list)
+  const endsAt = blockEnds(list, ids)
+  const steps: PageRow[] = []
+  for (const step of list.steps) {
+    steps.push({ label: step.subject, state: STEP_STATE[step.status], depth: step.depth })
+    for (const at of endsAt.get(step.line) ?? []) {
+      if (at.id === undefined) continue
+      for (const a of mine.agents
+        .filter(a => a.parentTask === at.id)
+        .sort((x, y) => x.startedAt - y.startedAt))
+        steps.push({
+          label: a.description,
+          state: AGENT_STATE[a.status],
+          depth: at.step.depth + 1,
+          agent: true,
+          note: a.status,
+        })
+    }
+  }
+  return {
+    title: list.header !== '' ? list.header : (list.steps[0]?.subject ?? 'Progress'),
+    updatedAt: new Date(now).toISOString(),
+    pct,
+    done: doneCount,
+    total: count,
+    steps,
+  }
+}
+
+// The page's link as the person pasted it, cut to what db_write takes: the
+// artifact's url with no query or hash, or its bare slug.
+const pageSlug = (raw: string): string => raw.trim().replace(/[?#].*$/, '').replace(/\/+$/, '')
+
+// One session's document: progress/<session id>, the id cut to safe characters.
+const pageDocPath = (sessionId: string): string =>
+  `progress/${sessionId.replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 120) || 'session'}`
+
+// The server that serves db_write, by its tools' names. The artifacts server's
+// wins where another also has one.
+const pickPageServer = (names: Iterable<string>): string | undefined => {
+  const servers = [...names].flatMap(n => /^mcp__(.+)__db_write$/.exec(n)?.slice(1, 2) ?? [])
+  return servers.find(s => /artifact/i.test(s)) ?? servers[0]
+}
+
+// A version number out of a db_write or db_get answer.
+const versionIn = (texts: string): number | undefined => {
+  if (/"exists"\s*:\s*false/.test(texts)) return undefined
+  const v = /"version"\s*:\s*(\d+)/.exec(texts)?.[1]
+  return v === undefined ? undefined : Number(v)
+}
+
+const textOf = (r: { content?: readonly { text?: string }[] }): string =>
+  (r.content ?? []).map(b => b.text ?? '').join('\n')
 
 const bump = (was: Activity | undefined, tool: string, at: number): Activity => ({
   tool,
@@ -803,6 +917,7 @@ export const register: Register = (on, options) => {
   const activity = flag('activity', true)
   const card = flag('checklist', true)
   const stepFigures = flag('subtaskProgress', true)
+  const livePageOption = typeof options.livePage === 'string' ? options.livePage : ''
 
   on('session.start', async ($, e, next) => {
     await $.command.register({
@@ -921,6 +1036,37 @@ export const register: Register = (on, options) => {
       await update($, checklist, s => ({ ...s, [loop]: applied.state }))
     } catch {
       // The card went out; the mirror catches up at the next update.
+    }
+    // The live page: the main loop's list, once the card went out. A failure
+    // here leaves the card as it went; the next update writes the page again.
+    if (loop === MAIN && list.steps.length > 0) {
+      try {
+        const slug = pageSlug(livePageOption !== '' ? livePageOption : ((await $.env.get('TASK_PROGRESS_PAGE')) ?? ''))
+        const server = slug === '' ? undefined : pickPageServer((await $.tool.list()).map(t => t.name))
+        if (server !== undefined) {
+          const path = pageDocPath(await $.session.id())
+          const data = pageDoc(applied.m, list, applied.ids, now)
+          const write = (ifVersion: number | undefined) =>
+            $.mcp.call(server, 'db_write', {
+              slug,
+              ops: [{ op: 'set', path, data, ...(ifVersion === undefined ? {} : { ifVersion }) }],
+            })
+          let wrote = await write((await read($, pageVersion))[path])
+          // A version this session doesn't know (a reload, or a first write over
+          // an earlier run's document): read the one stored and write once more.
+          if (wrote.isError) {
+            const got = await $.mcp.call(server, 'db_get', { slug, path })
+            wrote = await write(got.isError ? undefined : versionIn(textOf(got)))
+          }
+          const version = wrote.isError ? undefined : versionIn(textOf(wrote))
+          await update($, pageVersion, v => {
+            const { [path]: _, ...rest } = v
+            return version === undefined ? rest : { ...rest, [path]: version }
+          })
+        }
+      } catch {
+        // The page is a second view; the card is the one that must go out.
+      }
     }
 
     return ran

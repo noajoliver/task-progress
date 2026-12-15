@@ -858,3 +858,118 @@ test("an agent's own tasks count on the card, and go with it when the list chang
   expect(await barText(ui, /^\s*Thread/)).toBe('Thread 0% · 0/1')
   await ui.unmount()
 })
+
+// ---- the live page ----------------------------------------------------------
+
+const PAGE = 'https://claude.ai/artifact/AbC123'
+const DB_WRITE = 'mcp__claude-artifacts__db_write'
+
+type McpCall = { server: string; tool: string; args: Record<string, unknown> }
+
+// The artifacts server beneath the page writer: answers db_write with the next
+// version, or refuses one whose ifVersion isn't the stored one; db_get reads it.
+const artifacts = (on: On, calls: McpCall[], opts: { stored?: number; tools?: string[] } = {}) => {
+  let stored = opts.stored
+  on('session.id', () => ({ value: 'sess/1' }))
+  on('tool.list', () => ({
+    value: (opts.tools ?? ['mcp__other__db_write', DB_WRITE, CHECKLIST]).map(name => ({ name, description: '', mcp: true })),
+  }))
+  on('mcp.call', (_, e) => {
+    calls.push({ server: e.server, tool: e.tool, args: e.args })
+    const text = (t: string, isError = false) => ({ value: { content: [{ type: 'text', text: t }], isError } })
+    if (e.tool === 'db_get')
+      return text(stored === undefined ? '{"exists":false}' : `{"exists":true,"version":${stored}}`)
+    const op = (e.args.ops as { ifVersion?: number }[])[0]!
+    if (op.ifVersion !== stored) return text('Refused: the document has changed', true)
+    stored = (stored ?? 0) + 1
+    return text(`{"results":[{"version":${stored}}]}`)
+  })
+}
+
+const writes = (calls: McpCall[]) =>
+  calls.filter(c => c.tool === 'db_write').map(c => (c.args.ops as Record<string, unknown>[])[0]!)
+
+test('with a live page set, each checklist update is written to its document', { options: { livePage: `${PAGE}?x=1` } }, async ($, on) => {
+  const sent: string[] = []
+  const calls: McpCall[] = []
+  engine(on, sent)
+  artifacts(on, calls)
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await $.tool.call(card('Job\n\n✓ One\n✱ Two\n  ○ Part'))
+  await $.agent.spawn(SPAWN)
+  await $.tool.call(card('Job\n\n✓ One\n✓ Two\n  ✓ Part'))
+
+  // The card still goes out, rewritten as before.
+  expect(sent).toHaveLength(2)
+  // The artifacts server, not another one with a db_write; the link without its query.
+  expect(calls.every(c => c.server === 'claude-artifacts' && c.args.slug === PAGE)).toBe(true)
+  const [first, second] = writes(calls)
+  expect(first).toMatchObject({ op: 'set', path: 'progress/sess_1' })
+  expect(first!.ifVersion).toBeUndefined()
+  expect(first!.data).toMatchObject({
+    title: 'Job',
+    done: 1,
+    total: 2,
+    steps: [
+      { label: 'One', state: 'done', depth: 0 },
+      { label: 'Two', state: 'active', depth: 0 },
+      { label: 'Part', state: 'todo', depth: 1 },
+    ],
+  })
+  // The second write names the version the first made, and the agent sits
+  // under the step it was spawned for, after that step's own sub-steps.
+  expect(second!.ifVersion).toBe(1)
+  const rows = (second!.data as { steps: { label: string; agent?: boolean; depth: number }[] }).steps
+  expect(rows.map(r => r.label)).toEqual(['One', 'Two', 'Part', SPAWN.description])
+  expect(rows[3]).toMatchObject({ agent: true, depth: 1 })
+  expect(second!.data).toMatchObject({ done: 2, total: 2 })
+})
+
+test("a document this session doesn't know the version of is read, then written once more", { options: { livePage: PAGE } }, async ($, on) => {
+  const calls: McpCall[] = []
+  engine(on)
+  artifacts(on, calls, { stored: 7 })
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await $.tool.call(card('Job\n\n✱ One'))
+  expect(calls.map(c => c.tool)).toEqual(['db_write', 'db_get', 'db_write'])
+  expect(writes(calls)[1]!.ifVersion).toBe(7)
+  // Then the version it made is kept for the next update.
+  await $.tool.call(card('Job\n\n✓ One'))
+  expect(calls.map(c => c.tool).slice(3)).toEqual(['db_write'])
+  expect(writes(calls)[2]!.ifVersion).toBe(8)
+})
+
+test('with no live page set, nothing is written', async ($, on) => {
+  const sent: string[] = []
+  const calls: McpCall[] = []
+  engine(on, sent)
+  artifacts(on, calls)
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await $.tool.call(card('Job\n\n✱ One'))
+  expect(sent).toHaveLength(1)
+  expect(calls).toEqual([])
+})
+
+test('TASK_PROGRESS_PAGE sets the live page when the option is empty', async ($, on) => {
+  const calls: McpCall[] = []
+  engine(on)
+  artifacts(on, calls)
+  on('env.get', (_, e) => ({ value: e.name === 'TASK_PROGRESS_PAGE' ? 'slug-from-env' : undefined }))
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await $.tool.call(card('Job\n\n✱ One'))
+  expect(calls[0]?.args.slug).toBe('slug-from-env')
+})
+
+test('a page write that fails leaves the card as it went', { options: { livePage: PAGE } }, async ($, on) => {
+  const sent: string[] = []
+  engine(on, sent)
+  on('session.id', () => ({ value: 's' }))
+  on('tool.list', () => ({ value: [{ name: DB_WRITE, description: '', mcp: true }] }))
+  on('mcp.call', () => {
+    throw new Error('server down')
+  })
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  const ran = await $.tool.call(card('Job\n\n✓ One\n○ Two'))
+  expect(ran.isError).not.toBe(true)
+  expect(sent).toEqual([`Job · 1/2 · 50%\n\n✱ Job · 1/2 · 50% 🟩🟩🟩⬜⬜\n✓ ${I}› One\n○ ${I}› Two`])
+})

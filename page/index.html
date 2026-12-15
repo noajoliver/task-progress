@@ -1,0 +1,65 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Live task progress</title>
+<meta name="claude:search" content="A live progress board for a project's threads. It shows each step with its state, nested sub-steps and the subagents working on them, with a bar for overall progress, and updates by itself as the work moves. Like a build status page or a departures board.">
+<link rel="preconnect" href="https://fonts.googleapis.com"><link href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@112,800&family=Archivo:wght@400;600&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#fff,#0e0e0e);--ink:light-dark(#111,#f2f2f2);--grey:light-dark(#8a8a8a,#8f8f8f);--line:light-dark(#e3e3e3,#2a2a2a);--red:#e4002b}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 Archivo,system-ui,sans-serif;overflow-x:clip}
+main{max-width:1240px;margin:0 auto;padding:24px 16px 48px;border-top:10px solid var(--ink)}
+header{display:grid;grid-template-columns:minmax(0,auto) minmax(0,1fr);gap:4px 24px;align-items:end}
+.pct{font:800 clamp(64px,14vw,148px)/0.9 Archivo;font-stretch:112%;letter-spacing:-.02em;grid-row:span 2}
+h2{font:800 clamp(24px,4vw,40px)/1.05 Archivo;font-stretch:112%;margin:0}
+.meta{color:var(--grey);font-size:14px}
+.bar{height:14px;background:var(--line);margin:20px 0 28px}.fill{height:100%;width:0;background:var(--red);transition:width .4s}
+section{margin-bottom:56px}
+ol{list-style:none;margin:0;padding:0}
+li{display:grid;grid-template-columns:28px minmax(0,1fr) auto;gap:10px;padding:10px 0;border-bottom:1px solid var(--line);align-items:baseline}
+li .m{font-weight:600;text-align:center}
+li.done{color:var(--grey)}li.done .m{color:var(--ink)}
+li.active .m{color:var(--red)}li.active .t{font-weight:600}
+li.stopped .m{color:var(--red)}
+li.agent .t{font-size:14px}
+li .n{font-size:13px;color:var(--grey);white-space:nowrap}
+#empty{color:var(--grey);padding:24px 0}
+@media(prefers-reduced-motion:reduce){.fill{transition:none}}
+</style></head><body>
+<main>
+<p id="empty">Connecting…</p>
+<div id="threads"></div>
+</main>
+<script>
+{
+const $=id=>document.getElementById(id);
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const mark={done:'✓',active:'✱',todo:'○',stopped:'✗'};
+const time=t=>{const d=new Date(t);return isNaN(d)?'':d.toLocaleString([],{month:'short',day:'numeric',hour:'numeric',minute:'2-digit',second:'2-digit'})};
+const card=d=>{
+  const steps=Array.isArray(d.steps)?d.steps:[];
+  const pct=Math.max(0,Math.min(100,Number(d.pct)||0));
+  const total=Number(d.total)||0,done=Number(d.done)||0;
+  const rows=steps.map(s=>{
+    const st=mark[s.state]?s.state:'todo';
+    const pad=(Number(s.depth)||0)*24;
+    return `<li class="${st}${s.agent?' agent':''}" style="padding-inline-start:${pad}px"><span class="m">${s.agent?'⤷':mark[st]}</span><span class="t">${esc(s.label)}</span><span class="n">${esc(s.note)}</span></li>`;
+  }).join('');
+  const meta=(total?`${done} of ${total} steps done`:'')+(d.updatedAt?` · updated ${esc(time(d.updatedAt))}`:'');
+  return `<section><header><div class="pct">${pct}%</div><h2>${esc(d.title||'Progress')}</h2><div class="meta">${meta}</div></header><div class="bar"><div class="fill" style="width:${pct}%"></div></div><ol>${rows}</ol></section>`;
+};
+(async()=>{
+  const t=setTimeout(()=>{$('empty').textContent='Still connecting. Progress appears here once the page can reach its data.'},10000);
+  const db=await claude.use('db');
+  if(!db){clearTimeout(t);$('empty').textContent='Live data is not available in this view.';return;}
+  db.collection('progress').onSnapshot(snap=>{
+    clearTimeout(t);
+    const docs=snap.docs.map(d=>d.data()).sort((a,b)=>String(b.updatedAt||'').localeCompare(String(a.updatedAt||'')));
+    $('empty').hidden=docs.length>0;
+    $('empty').textContent='No progress yet. A thread shows up here at its first checklist update.';
+    $('threads').innerHTML=docs.map(card).join('');
+  },()=>{clearTimeout(t);$('empty').textContent='Could not read progress.'});
+})();
+}
+</script>
+</body></html>
