@@ -23,14 +23,14 @@ Where the session has a task list, a short system-prompt section asks Claude to 
 
 ## In a project thread
 
-A Claude Code Projects thread that runs on your computer over Remote Control has no task list, and you follow it in the Projects view, where the pane does not show. There the thread's checklist card is the view of progress, and the mod fills it in:
+A Claude Code Projects thread, whether it runs in the cloud or on your computer over Remote Control, is followed in the Projects view, where the pane does not show. There the thread's checklist card is the view of progress, and the mod fills it in:
 
-- Each checklist update Claude sends is mirrored as the tree: a step is a task, and a step indented two spaces under another is its subtask.
-- The card gets the list's summary on its header line (`Build the parser · 2/4 · 44%`) and, under each step, a line for every subagent spawned while that step was in progress: `✱ ⤷ description` while it runs, `✓` once it reported, `✗ … (failed)` or `(stopped)` otherwise.
+- Each checklist update Claude sends (the thread's `update_progress_checklist` tool, or the older `send_message` with `live_status: "update"`) is mirrored as the tree: a step is a task, and a step indented two spaces under another is its subtask.
+- The card gets the list's summary on its header line (`Build the parser · 2/4 · 44%`) and, under each step after its own sub-steps, a line for every subagent spawned while that step was in progress: `✱ ⤷ description` while it runs, `✓` once it reported, `✗ … (failed)` or `(stopped)` when the agent itself failed or was stopped. An agent that reports normally shows `✓` even when the work it was given failed: the mark is the agent's own status, not a reading of its report.
 - The card changes only when Claude updates the checklist, so an agent shows as finished at the next update.
-- The system-prompt section asks Claude to mark the step it is on before spawning agents, to indent sub-steps, and to update the checklist when an agent reports.
+- The system-prompt section asks Claude to keep progress on the checklist rather than in a task list nobody sees there, to mark the step it is on before spawning agents, to indent sub-steps, and to update the checklist when an agent reports. A session counts as a project thread when it has the thread server's `mcp__hearthbot__update_progress_checklist`, even if it also has a task list (cloud threads have both); there, an agent nests under the checklist step in progress rather than a task-list task. Another server's tool ending in `__update_progress_checklist`, or the older `send_message`, counts only when there is no task list, since other sessions can have those too.
 
-Turn it off with the `checklist` option. Threads that run in the cloud do not load mods, so none of this reaches them.
+Turn it off with the `checklist` option.
 
 ## Commands
 

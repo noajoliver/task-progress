@@ -1,6 +1,6 @@
 {
   "name": "task-progress",
-  "version": "0.2.0",
+  "version": "0.2.2",
   "description": "A pane of nested progress bars: the thread's tasks, their subtasks, and the subagents working on them.",
   "author": {
     "name": "noajoliver",
@@ -37,7 +37,7 @@
       "title": "Fill the project thread's checklist",
       "type": "boolean",
       "default": true,
-      "description": "In a Claude Code Projects thread run over Remote Control, add a summary and the subagents to each checklist update"
+      "description": "In a Claude Code Projects thread (cloud or Remote Control), add a summary and the subagents to each checklist update"
     }
   }
 }

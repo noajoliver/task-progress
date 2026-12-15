@@ -32,11 +32,80 @@ This session shows a live tree of progress bars built from the task list, so kee
 - Set the task you are working on to in_progress before you spawn subagents for it; their work then nests under it.`
 
 // A project thread's checklist card: the one view of progress its person sees.
-const CHECKLIST_TOOL = 'mcp__claude-code-remote__send_message'
+// Its tool is the thread server's update_progress_checklist, whatever prefix the
+// server's name gives it, with the list in `text`. Older threads sent it as a
+// send_message with live_status "update" and the list in `message`.
+const CHECKLIST_SUFFIX = '__update_progress_checklist'
+const LEGACY_CHECKLIST_TOOL = 'mcp__claude-code-remote__send_message'
 
-const CHECKLIST_NUDGE = `# Task progress in the checklist
+const isChecklistTool = (name: string): boolean =>
+  name.endsWith(CHECKLIST_SUFFIX) || name === LEGACY_CHECKLIST_TOOL
 
-This session has no task list. Its progress shows in the thread's checklist card (${CHECKLIST_TOOL} with live_status "update"), and the task-progress mod adds to each of your updates: a done/total summary on the header line, and a "⤷" line for each subagent under the step it was spawned for. So:
+// The field a checklist call carries its list in, or undefined when the call
+// is not a checklist update.
+const checklistField = (e: Record<string, unknown>): 'text' | 'message' | undefined => {
+  const tool = typeof e.tool === 'string' ? e.tool : ''
+  if (tool.endsWith(CHECKLIST_SUFFIX)) return typeof e.text === 'string' ? 'text' : undefined
+  if (tool === LEGACY_CHECKLIST_TOOL && e.live_status === 'update' && typeof e.message === 'string')
+    return 'message'
+  return undefined
+}
+
+// The thread server's own name for its checklist tool, preferred when more than
+// one server's tool ends in the suffix.
+const KNOWN_CHECKLIST_TOOL = 'mcp__hearthbot__update_progress_checklist'
+
+const pickChecklistTool = (names: Iterable<string>): string | undefined => {
+  const tools = [...names].filter(isChecklistTool)
+  return (
+    tools.find(t => t === KNOWN_CHECKLIST_TOOL) ??
+    tools.find(t => t !== LEGACY_CHECKLIST_TOOL) ??
+    tools[0]
+  )
+}
+
+// The checklist tool's `workers` name a step by its place among the ✓ ✱ ○ lines,
+// counted from 1. The mod's "⤷" lines begin with those marks too, so after the
+// mod adds them a step's place moves down: move each worker with it. A worker
+// that named a "⤷" line is dropped: the mod rewrites those lines, so its number
+// would land on some other line. One past the end stays past the end, so the
+// server still reports it.
+const MARK_LINE = /^\s*(?:\*\*)?\s*[✓✱○]/
+const stepPlaces = (text: string): number[] => {
+  // For each line counted as a step by the server, whether it is one of the
+  // list's own steps (true) or a line the mod wrote (false).
+  const own: boolean[] = []
+  for (const raw of text.split('\n')) if (MARK_LINE.test(raw)) own.push(!AGENT_LINE.test(raw))
+  // The server's numbers of the list's own steps, in order.
+  const places: number[] = []
+  own.forEach((isOwn, i) => {
+    if (isOwn) places.push(i + 1)
+  })
+  return places
+}
+
+const remapWorkers = (workers: unknown, sentText: string, renderedText: string): unknown => {
+  if (!Array.isArray(workers)) return workers
+  const before = stepPlaces(sentText)
+  const after = stepPlaces(renderedText)
+  const lineCount = (text: string) => text.split('\n').filter(raw => MARK_LINE.test(raw)).length
+  const beforeEnd = lineCount(sentText)
+  const afterEnd = lineCount(renderedText)
+  return workers.flatMap(w => {
+    if (!isRecord(w) || typeof w.step !== 'number') return [w]
+    if (w.step > beforeEnd) return [{ ...w, step: w.step - beforeEnd + afterEnd }]
+    const k = before.indexOf(w.step)
+    const step = k >= 0 ? after[k] : undefined
+    return step === undefined ? [] : [{ ...w, step }]
+  })
+}
+
+const checklistHow = (tool: string): string =>
+  tool === LEGACY_CHECKLIST_TOOL ? `${tool} with live_status "update"` : tool
+
+const checklistNudge = (tool: string) => `# Task progress in the checklist
+
+This is a project thread: its person follows progress on the thread's checklist card (${checklistHow(tool)}), not in a task list or pane, so keep progress there. The task-progress mod adds to each of your updates: a done/total summary on the header line, and a "⤷" line for each subagent under the step it was spawned for. So:
 - Mark the step you are on ✱ and update the checklist before you spawn subagents for it; they then show under it.
 - Break a large step into sub-steps on their own lines, indented two spaces under it, each with its own ✓, ✱ or ○.
 - Update the checklist again when a subagent reports, so the card shows it finished.
@@ -284,16 +353,19 @@ const stepIds = (m: Model, prefix: string, steps: Step[]): string[] => {
   return ids
 }
 
-// Mirror a checklist into the model. A new header starts a new list: the old
-// list's steps go, with the agents that ended under them.
+// Mirror a checklist into the model. A new header, or startNew (the checklist
+// tool's start_new), starts a new list: the old list's steps go, with the agents
+// that ended under them.
 const applyChecklist = (
   m: Model,
   state: ChecklistState,
   loop: string,
   list: Checklist,
   now: number,
+  startNew = false,
 ): { m: Model; state: ChecklistState; ids: string[] } => {
-  const isNew = state.header !== '' && list.header !== '' && list.header !== state.header
+  const isNew =
+    startNew || (state.header !== '' && list.header !== '' && list.header !== state.header)
   const next: ChecklistState = {
     header: list.header !== '' ? list.header : state.header,
     list: isNew ? state.list + 1 : state.list,
@@ -376,7 +448,15 @@ const renderChecklist = (m: Model, list: Checklist, ids: readonly string[]): str
     count++
     if (closed[i]) doneCount++
   })
-  const stepAt = new Map(list.steps.map((step, i) => [step.line, { step, id: ids[i] }]))
+  // A step's agents go after its own sub-steps: at the line of the last step in
+  // its block, the deeper step's agents before its parent's.
+  const endsAt = new Map<number, { step: Step; id: string | undefined }[]>()
+  list.steps.forEach((step, i) => {
+    let last = i
+    while (list.steps[last + 1] !== undefined && list.steps[last + 1]!.depth > step.depth) last++
+    const end = list.steps[last]!.line
+    endsAt.set(end, [{ step, id: ids[i] }, ...(endsAt.get(end) ?? [])])
+  })
 
   const out: string[] = []
   list.lines.forEach((raw, line) => {
@@ -387,15 +467,16 @@ const renderChecklist = (m: Model, list: Checklist, ids: readonly string[]): str
       return
     }
     out.push(raw)
-    const at = stepAt.get(line)
-    if (at?.id === undefined) return
-    const id = at.id
-    const indent = '  '.repeat(at.step.depth + 1)
-    for (const a of mine.agents
-      .filter(a => a.parentTask === id)
-      .sort((x, y) => x.startedAt - y.startedAt)) {
-      const failed = a.status === 'failed' || a.status === 'stopped' ? ` (${a.status})` : ''
-      out.push(fit(`${indent}${AGENT_STEP[a.status]} ${AGENT_MARK} ${a.description}${failed}`, 60))
+    for (const at of endsAt.get(line) ?? []) {
+      const id = at.id
+      if (id === undefined) continue
+      const indent = '  '.repeat(at.step.depth + 1)
+      for (const a of mine.agents
+        .filter(a => a.parentTask === id)
+        .sort((x, y) => x.startedAt - y.startedAt)) {
+        const failed = a.status === 'failed' || a.status === 'stopped' ? ` (${a.status})` : ''
+        out.push(fit(`${indent}${AGENT_STEP[a.status]} ${AGENT_MARK} ${a.description}${failed}`, 60))
+      }
     }
   })
   return out.join('\n')
@@ -408,11 +489,13 @@ const bump = (was: Activity | undefined, tool: string, at: number): Activity => 
 })
 
 // The task a loop is working on: the last one it set to in_progress. On a tie the
-// later one in the list wins.
+// later one in the list wins. A checklist step in progress wins over a task-list
+// task: a thread that has both (a cloud project thread) shows only the checklist.
 const currentTaskOf = (m: Model, loop: string): string | undefined => {
+  const open = m.tasks.filter(t => (t.agentId ?? MAIN) === loop && t.status === 'in_progress')
+  const steps = open.filter(t => t.id.startsWith(`check:${loop}:`))
   let best: TaskNode | undefined
-  for (const t of m.tasks) {
-    if ((t.agentId ?? MAIN) !== loop || t.status !== 'in_progress') continue
+  for (const t of steps.length > 0 ? steps : open) {
     if (best === undefined || (t.startedAt ?? t.createdAt) >= (best.startedAt ?? best.createdAt))
       best = t
   }
@@ -614,18 +697,26 @@ export const register: Register = (on, options) => {
   if (nudge) {
     on('prompt.compose', async ($, e, next) => {
       const { sections } = await next(e)
-      // A project thread has the checklist and no task list: coach the checklist.
-      // The request's tools may leave deferred ones out, so ask the session's too.
+      // A project thread, run in the cloud or over Remote Control, is known by
+      // its checklist tool. Its person sees the card, not the pane, so with the
+      // thread server's own tool it is coached to use the checklist even when it
+      // also has a task list. Another server's tool of that name, or the older
+      // send_message, counts only without a task list, since sessions that are
+      // not project threads can have those too. The request's tools may
+      // leave deferred ones out, so ask the session's too.
       const names = new Set(e.tools)
       try {
         for (const t of await $.tool.list()) names.add(t.name)
       } catch {
         // The request's own list stands.
       }
+      // The thread server's own checklist tool wins over the older send_message.
+      const tool = pickChecklistTool(names)
+      const hasTaskList = names.has('TaskCreate') || names.has('TodoWrite')
       const isChecklist =
-        names.has(CHECKLIST_TOOL) && !names.has('TaskCreate') && !names.has('TodoWrite')
+        tool !== undefined && (tool === KNOWN_CHECKLIST_TOOL || !hasTaskList)
       if (isChecklist && !card) return { sections }
-      const text = isChecklist ? CHECKLIST_NUDGE : NUDGE
+      const text = isChecklist ? checklistNudge(tool) : NUDGE
 
       return {
         sections: [...sections, { id: 'task-progress:nudge', text, scope: 'session' }],
@@ -633,44 +724,65 @@ export const register: Register = (on, options) => {
     })
   }
 
-  // Each checklist update: mirror its steps, and send the card the list with its
-  // summary and the agents under their steps.
-  if (card) {
-    on('tool.call', { tool: CHECKLIST_TOOL }, async ($, e, next) => {
-      if (e.tool !== CHECKLIST_TOOL || e.live_status !== 'update' || typeof e.message !== 'string')
-        return next(e)
-      const loop = e.agentId ?? MAIN
-      const list = parseChecklist(e.message)
-      if (list.steps.length === 0) return next(e)
-      const now = await $.clock.now()
-      const state = (await read($, checklist))[loop] ?? NO_LIST
-      const applied = applyChecklist(await read($, model), state, loop, list, now)
-      const ran = await next({ ...e, message: renderChecklist(applied.m, list, applied.ids) })
-      if (ran.deny !== undefined || ran.isError === true) return ran
-      await update($, model, m => {
-        const again = applyChecklist(m, applied.state, loop, list, now)
-        return again.m
-      })
-      await update($, checklist, s => ({ ...s, [loop]: applied.state }))
-
-      return ran
-    }).catch(($, e, next) => next(e))
-  }
-
-  // Every tool call: the loop's latest activity.
+  // Every tool call: the loop's latest activity. A checklist update also mirrors
+  // its steps and sends the card the list with its summary and the agents under
+  // their steps. The checklist tool's name varies with its server's prefix, so
+  // it is found here, in the one hook that sees every call.
   on('tool.call', async ($, e, next) => {
     const isTaskTool =
       e.tool === 'TaskCreate' || e.tool === 'TaskUpdate' || e.tool === 'TaskList' || e.tool === 'TaskGet'
+    const loop = e.agentId ?? MAIN
+    // Each part fails on its own: a failed activity write leaves the card alone,
+    // and nothing after the call runs it a second time.
     if (activity && !isTaskTool) {
-      const loop = e.agentId ?? MAIN
-      const now = await $.clock.now()
-      await update($, model, m => ({
-        ...m,
-        activity: { ...m.activity, [loop]: bump(m.activity[loop], e.tool, now) },
-      }))
+      try {
+        const now = await $.clock.now()
+        await update($, model, m => ({
+          ...m,
+          activity: { ...m.activity, [loop]: bump(m.activity[loop], e.tool, now) },
+        }))
+      } catch {
+        // The activity line is a nicety; the call goes ahead.
+      }
     }
 
-    return next(e)
+    const call = e as Record<string, unknown>
+    const field = card ? checklistField(call) : undefined
+    if (field === undefined) return next(e)
+    const sentText = String(call[field])
+    const list = parseChecklist(sentText)
+    // A start_new with no steps yet still ends the old list, so its agents do not
+    // come back under the next update's steps. Its text goes as written.
+    const startNew = call.start_new === true
+    if (list.steps.length === 0 && !startNew) return next(e)
+    let prepared: { applied: ReturnType<typeof applyChecklist>; now: number; rewritten: typeof e }
+    try {
+      const now = await $.clock.now()
+      const state = (await read($, checklist))[loop] ?? NO_LIST
+      const applied = applyChecklist(await read($, model), state, loop, list, now, startNew)
+      if (list.steps.length === 0) {
+        prepared = { applied, now, rewritten: e }
+      } else {
+        const text = renderChecklist(applied.m, list, applied.ids)
+        const rewritten: Record<string, unknown> = { ...call, [field]: text }
+        if (field === 'text' && 'workers' in call)
+          rewritten.workers = remapWorkers(call.workers, sentText, text)
+        prepared = { applied, now, rewritten: rewritten as typeof e }
+      }
+    } catch {
+      return next(e)
+    }
+    const { applied, now, rewritten } = prepared
+    const ran = await next(rewritten)
+    if (ran.deny !== undefined || ran.isError === true) return ran
+    try {
+      await update($, model, m => applyChecklist(m, applied.state, loop, list, now).m)
+      await update($, checklist, s => ({ ...s, [loop]: applied.state }))
+    } catch {
+      // The card went out; the mirror catches up at the next update.
+    }
+
+    return ran
   }).catch(($, e, next) => next(e))
 
   on('tool.call', { tool: 'TaskCreate' }, async ($, e, next) => {
