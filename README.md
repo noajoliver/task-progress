@@ -19,7 +19,18 @@ Buttons at the bottom hide finished rows (`h`) or clear the tree (`c`, pressed t
 - If tasks name each other as parent in a loop, the loop is cut at its oldest task, which then shows at the top level.
 - Progress is weighted: a leaf counts its weight when completed; a parent is as far along as its children, scaled to its own weight; a completed parent closes everything beneath it. Agents are transparent: as far as their tasks are.
 
-A short system-prompt section asks Claude to plan multi-step work with the task list, to set `metadata.parent` when it breaks a task down, and to mark a task in progress before spawning subagents for it. Turn it off with the `nudge` option.
+Where the session has a task list, a short system-prompt section asks Claude to plan multi-step work with the task list, to set `metadata.parent` when it breaks a task down, and to mark a task in progress before spawning subagents for it. Turn it off with the `nudge` option.
+
+## In a project thread
+
+A Claude Code Projects thread that runs on your computer over Remote Control has no task list, and you follow it in the Projects view, where the pane does not show. There the thread's checklist card is the view of progress, and the mod fills it in:
+
+- Each checklist update Claude sends is mirrored as the tree: a step is a task, and a step indented two spaces under another is its subtask.
+- The card gets the list's summary on its header line (`Build the parser · 2/4 · 44%`) and, under each step, a line for every subagent spawned while that step was in progress: `✱ ⤷ description` while it runs, `✓` once it reported, `✗ … (failed)` or `(stopped)` otherwise.
+- The card changes only when Claude updates the checklist, so an agent shows as finished at the next update.
+- The system-prompt section asks Claude to mark the step it is on before spawning agents, to indent sub-steps, and to update the checklist when an agent reports.
+
+Turn it off with the `checklist` option. Threads that run in the cloud do not load mods, so none of this reaches them.
 
 ## Commands
 
@@ -37,6 +48,7 @@ Set in the plugin's config menu or under `pluginConfigs.task-progress` in settin
 | `nudge` | true | add the planning section to the system prompt |
 | `band` | true | show the summary line above the prompt while the pane is not on screen |
 | `activity` | true | show the latest tool call under the thread and each running agent |
+| `checklist` | true | in a project thread, add the summary and the subagents to each checklist update |
 
 ## Install
 

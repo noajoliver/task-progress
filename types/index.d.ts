@@ -42,8 +42,21 @@ export type Model = {
   activity: Record<string, Activity>
 }
 
+/** The project-thread checklist a loop sent last ('main' or an agent id keys it). */
+export type ChecklistState = {
+  /** Its header line, without the summary the mod adds. */
+  header: string
+  /** Grows with each new list (a new header), so its steps get fresh ids. */
+  list: number
+}
+
 declare module 'claude-code' {
   interface PluginState {
-    'task-progress': { model: Shaped<Model>; hideDone: boolean; confirmClear: boolean }
+    'task-progress': {
+      model: Shaped<Model>
+      hideDone: boolean
+      confirmClear: boolean
+      checklist: Shaped<Record<string, ChecklistState>>
+    }
   }
 }
