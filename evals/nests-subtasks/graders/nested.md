@@ -1,6 +1,5 @@
 ---
-type: tool_used
-tool: TaskCreate
-input_match: '"parent"\s*:'
-min: 3
+type: regex
+target: trace
+pattern: 'parent\\?"\s*:\s*\\?"'
 ---
