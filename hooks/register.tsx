@@ -101,11 +101,13 @@ const waitingOf = atom(
 
 const NUDGE = `# Task progress pane
 
-This session shows a live tree of progress bars built from the task list, so keep the list true to the work:
-- Before multi-step work, plan it with TaskCreate, one task per step. Set a task to in_progress with TaskUpdate when you start it and to completed as soon as it is done.
-- When you break a task into smaller steps, give each step metadata {"parent": "<id of the task it belongs to>"} so it nests under that task. Nest as deep as the work goes.
+The person follows this session in a live pane of progress bars built from your task list. The pane is empty unless you keep the list, so:
+- Before work that takes more than one step or covers more than one item (files, modules, sections, checks), create the task list first: one TaskCreate per item, before any other tool call. Do this even when the work looks small.
+- When an item has parts, create each part as its own task right after the item, with metadata {"parent": "<the item's task id>"}, so it nests under the item. Nest as deep as the work goes.
+- Set a task to in_progress with TaskUpdate when you start it, and to completed as soon as it is done, not all at the end.
 - A step much larger or smaller than its siblings may carry metadata {"weight": <number>}; 1 is the default.
-- Set the task you are working on to in_progress before you spawn subagents for it; their work then nests under it.`
+- Set the task you are working on to in_progress before you spawn subagents for it; their work then nests under it.
+- A question you answer in one reply needs no task list.`
 
 // A project thread's checklist card: the one view of progress its person sees.
 // Its tool is the thread server's update_progress_checklist, whatever prefix the
