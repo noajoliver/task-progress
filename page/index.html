@@ -76,7 +76,9 @@ const isDone=d=>{const t=Number(d.total)||0;return t>0?(Number(d.done)||0)>=t:(N
 // A thread that stopped short of done with no update for 30 minutes is shown
 // as stopped: its last state stays, greyed, so a lost thread doesn't look busy.
 // A thread waiting on its person is never greyed: it is the one to look at.
-const isWaiting=d=>!!(d.waiting&&typeof d.waiting==='object'&&typeof d.waiting.kind==='string');
+// A refresh's wait is a snapshot that nothing later takes back, so it lapses
+// with the refresh: 30 minutes on, the card is greyed like any quiet one.
+const isWaiting=d=>!!(d.waiting&&typeof d.waiting==='object'&&typeof d.waiting.kind==='string')&&!(d.source==='refresh'&&Date.now()-new Date(d.updatedAt).getTime()>30*60*1000);
 const isStale=d=>!isWaiting(d)&&!isDone(d)&&Date.now()-new Date(d.updatedAt).getTime()>30*60*1000;
 // How long a thread has waited, for the Clear button: one waiting 30 minutes
 // may have ended without a word.
@@ -101,6 +103,10 @@ const isRefill=d=>d.source==='refresh';
 // and a refresh's, or one per session of it), the newest stands for it. The
 // list comes newest first.
 const oneEach=list=>{const seen=new Set();return list.filter(x=>{const t=threadOf(x.d);if(!t)return true;if(seen.has(t))return false;seen.add(t);return true})};
+// When a document was written, for ordering: an unreadable time counts as
+// oldest, and one ahead of the clock as now, so no guessed time outranks a
+// thread's own later writes for long.
+const at=d=>{const t=Date.parse(d.updatedAt);return Number.isFinite(t)?Math.min(t,Date.now()):-Infinity};
 const keyOf=d=>{const id=d.project&&typeof d.project.id==='string'?d.project.id:'';return /^chan_[A-Za-z0-9]+$/.test(id)?id:''};
 const viewOf=key=>key?'p-'+key.slice(5):'no-project';
 // A thread's own view: #t- and its document's id, each character but a letter
@@ -354,7 +360,7 @@ const wanted=()=>location.hash.slice(1);
     project(gs.find(g=>viewOf(g.key)===view),view);
   };
   addEventListener('hashchange',()=>{picking='';pickNote='';draw();scrollTo(0,0)});
-  // Clear removes that thread's documents; the thread writes a new one at its next update.
+  // Clear removes that thread's card and its refreshes; the thread writes a new one at its next checklist update.
   // A pick writes only the field it changed, one write after another per
   // project, so nothing a pick didn't touch is ever written from a stale view.
   const chain=new Map(),made=new Set();
@@ -390,17 +396,23 @@ const wanted=()=>location.hash.slice(1);
     }
     const b=ev.target.closest('button.clear');if(!b)return;
     b.disabled=true;b.textContent='Clearing…';
-    // Clear removes every document of that thread, so an older one doesn't take its place.
+    // Clear removes the card's document and every refresh of that thread, the
+    // refreshes first, so a refresh never takes the card's place. A thread's
+    // own documents stay unless shown: only the thread itself writes those.
     const x=all.find(x=>x.id===b.dataset.id),t=x?threadOf(x.d):'';
-    const ids=t?all.filter(y=>threadOf(y.d)===t).map(y=>y.id):[b.dataset.id];
-    try{await Promise.all(ids.map(id=>db.doc('progress/'+id).delete()));}
+    const fills=t?all.filter(y=>y!==x&&threadOf(y.d)===t&&isRefill(y.d)).map(y=>y.id):[];
+    try{
+      const r=await Promise.allSettled(fills.map(id=>db.doc('progress/'+id).delete()));
+      const no=r.find(r=>r.status==='rejected');if(no)throw no.reason;
+      await db.doc('progress/'+b.dataset.id).delete();
+    }
     catch(e){b.textContent=e&&e.code==='invalid_argument'?'Only the owner or an editor can clear':'Could not clear';}
   });
   // Cards turn stale by the clock alone, so draw again each minute.
   setInterval(()=>{if(docs.length)draw()},60*1000);
   db.collection('progress').onSnapshot(snap=>{
     clearTimeout(t);loaded=true;
-    all=snap.docs.map(x=>({id:x.id,d:x.data()||{}})).sort((a,b)=>String(b.d.updatedAt||'').localeCompare(String(a.d.updatedAt||'')));
+    all=snap.docs.map(x=>({id:x.id,d:x.data()||{}})).sort((a,b)=>at(b.d)-at(a.d));
     docs=oneEach(all);
     draw();
   },()=>{clearTimeout(t);$('empty').textContent='Could not read progress.'});
