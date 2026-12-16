@@ -13,6 +13,26 @@ A pane of nested progress bars for a Claude Code session: the whole thread at th
 
 Buttons at the bottom hide finished rows (`h`) or clear the tree (`c`, pressed twice).
 
+## What it runs, reads and sends
+
+The mod is one hooks module, `hooks/register.tsx`, shipped as readable TypeScript source. It runs inside Claude Code with your permissions, like every mod. It runs no shell commands or programs, installs nothing, and makes no web requests of its own.
+
+**Reads**
+- The session's task list and subagents, from the task tools (`TaskCreate`, `TaskUpdate`, `TodoWrite`), subagent starts and reports, and the name of each tool call, for the activity line.
+- In a project thread, the text of each checklist update and whether the thread is waiting on you.
+- The `TASK_PROGRESS_PAGE` environment variable.
+- Only when a live page is set: files in the session's working folder, to find the repo's logo (an SVG or PNG of 24 KB or less) and brand colour (from stylesheets or a web manifest). It reads no file that is a link or lies outside that folder.
+
+**Changes**
+- With `nudge` on, it adds a short note to Claude's context asking it to plan with the task list.
+- With `checklist` on, it adds a summary and one line per subagent to a project thread's checklist updates.
+- It never approves, denies or changes the permission of any tool call, and never changes your settings.
+
+**Sends**
+- Nothing, unless you set a live page (the `livePage` option or `TASK_PROGRESS_PAGE`). It is off by default.
+- With a live page set, each checklist update is written to that page's database through the `claude-artifacts` MCP server (`get_artifact`, `db_get`, `db_write`), with no prompt. A write holds the checklist's header, its project's id and name, its id in the project, its steps with their state, its subagents, and what it is waiting on you for. Each project's document also gets the logo and colour found in its repo and the repo's folder name. The page is an artifact you published yourself, in your own account. No other server or host gets any of this.
+- Session state (the tree, the page's version, the thread's project) is kept in Claude Code's own mod state, where the session runs.
+
 ## How the tree is built
 
 - Every `TaskCreate` and `TaskUpdate` call in the session, the main conversation's and each subagent's, is observed as it runs. `TodoWrite` lists are mirrored too.
@@ -137,7 +157,7 @@ The pane draws on the terminal, the desktop app, VS Code and the mobile apps; th
 
 ## Development
 
-Run `claude plugin test .` and `claude plugin validate .` from the repository. `tsconfig.json` extends `.claude-plugin/types/tsconfig.json`, which Claude Code writes the first time it loads the mod (from your mods folder or with `--plugin-dir`); it is not committed.
+Run `claude plugin test .` and `claude plugin validate . --strict` from the repository. `tsconfig.json` extends `.claude-plugin/types/tsconfig.json`, which Claude Code writes the first time it loads the mod (from your mods folder or with `--plugin-dir`); it is not committed.
 
 ## Look
 
