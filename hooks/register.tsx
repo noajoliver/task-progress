@@ -1265,7 +1265,7 @@ async function teamSwitch(
     // take-back that failed is tried again.
     for (const [key, text] of [...team.copied])
       if (text !== '' && (key.endsWith(`/projects/${project}`) || key.endsWith(`/brands/${project}`))) team.copied.delete(key)
-    if (team.cleaned.get(project) === false) team.cleaned.delete(project)
+    for (const [key, done] of [...team.cleaned]) if (!done && key.endsWith(` ${project}`)) team.cleaned.delete(key)
     // A repo brand its person turned off ("Use my picks instead") stays home.
     if (on && looks.projects?.repo !== 'off') {
       const brand = await $.mcp.call(at.server, 'db_get', { slug: at.page.slug, path: brandDocPath(project) })
@@ -1310,9 +1310,11 @@ async function writeTeam(
   // picks say it was switched off) has its look taken back once a run;
   // nothing else to do when this run wrote nothing there.
   const wasOn = team.shared.has(project) || looks.projects?.team === false
-  if (!on && team.wrote.size === 0 && (!wasOn || team.cleaned.has(project))) return 'off'
+  // Kept per team page, should the setting change during a run.
+  const cleanKey = `${link} ${project}`
+  if (!on && team.wrote.size === 0 && (!wasOn || team.cleaned.has(cleanKey))) return 'off'
   // Tried, at most once a switch read, until it succeeds.
-  if (!on && wasOn && !team.cleaned.has(project)) team.cleaned.set(project, false)
+  if (!on && wasOn && !team.cleaned.has(cleanKey)) team.cleaned.set(cleanKey, false)
   const at = await pageAt($, link, team.cache)
   if (typeof at === 'string') return at
   if (team.member?.slug !== at.page.slug) {
@@ -1332,15 +1334,15 @@ async function writeTeam(
       } else outcome = gone
     }
     // The project's look, from this run or an earlier one.
-    if (wasOn && team.cleaned.get(project) !== true) {
+    if (wasOn && team.cleaned.get(cleanKey) !== true) {
       const gone = await syncLooks($, at, link, team, team.member.id, project, {})
       if (gone.startsWith('failed')) return outcome.startsWith('failed') ? outcome : gone
-      team.cleaned.set(project, true)
+      team.cleaned.set(cleanKey, true)
       team.shared.delete(project)
     }
     return outcome
   }
-  team.cleaned.delete(project)
+  team.cleaned.delete(cleanKey)
   // A wait changes the document already there, if there is one: an update
   // refused because it is gone (cleared on the page) is no failure, and never
   // brings the card back.

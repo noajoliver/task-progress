@@ -2817,3 +2817,33 @@ test('a pane the person closed before the first task stays closed', async ($, on
   await $.tool.call({ tool: 'TaskCreate', subject: 'One', description: '' } as never)
   expect(opened).toHaveLength(1)
 })
+
+test('a switched-off project is cleaned from each team page the run is pointed at', { options: { livePage: PAGE_ID } }, async ($, on) => {
+  const calls: McpCall[] = []
+  const OTHER = '8b2d3c4e-5f6a-4b7c-9d8e-0f1a2b3c4d5e'
+  let teamPage = TEAM_ID
+  let t = 1_800_000_000_000
+  engine(on, [], [], false, () => t)
+  on('mcp.call', { tool: 'db_whoami' }, (_, e, next) =>
+    e.args.slug === OTHER ? { value: { content: [{ type: 'text', text: '{"id":"u_me"}' }], isError: false } } : next(e),
+  )
+  on('mcp.call', { tool: 'db_get' }, (_, e, next) => {
+    if (e.args.slug !== OTHER) return next(e)
+    calls.push({ server: e.server, tool: e.tool, args: e.args })
+    return { value: { content: [{ type: 'text', text: '{"exists":false}' }], isError: false } }
+  })
+  twoPages(on, calls, { 'projects/chan_A1': { team: false } })
+  on('env.get', (_, e) => ({ value: e.name === 'TASK_PROGRESS_TEAM_PAGE' ? teamPage : undefined }))
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await $.prompt.submit({ text: wake('chan_A1'), wait: true, origin: { kind: 'projects-relay' } })
+  await $.tool.call(card('Job\n\n✱ One'))
+  await settle()
+  teamPage = OTHER
+  t += 61 * 1000
+  await $.tool.call(card('Job\n\n✓ One'))
+  await settle()
+  expect(calls.filter(c => c.tool === 'db_get' && c.args.slug === OTHER).map(c => c.args.path)).toEqual([
+    'people/u_me/projects/chan_A1',
+    'people/u_me/brands/chan_A1',
+  ])
+})
