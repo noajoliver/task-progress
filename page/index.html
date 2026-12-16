@@ -131,13 +131,18 @@ const isRefill=d=>d.source==='refresh';
 // One card per thread: where several documents name the same thread (its own
 // and a refresh's, or one per session of it), the newest stands for it. The
 // list comes newest first.
-const oneEach=list=>{const seen=new Set();return list.filter(x=>{const t=threadOf(x.d);if(!t)return true;if(seen.has(t))return false;seen.add(t);return true})};
+const oneEach=list=>{const seen=new Set();return list.filter(x=>{const t=threadOf(x.d);if(!t)return true;const k=(x.d._who||'')+'/'+t;if(seen.has(k))return false;seen.add(k);return true})};
 // When a document was written, for ordering: an unreadable time counts as
 // oldest, and so does a refresh dated ahead of the clock (a guessed time), so
 // it never outranks the thread's own writes. A thread's own time stands as written.
 const at=d=>{const t=Date.parse(d.updatedAt);return !Number.isFinite(t)||isRefill(d)&&t>Date.now()?-Infinity:t};
 const keyOf=d=>{const id=d.project&&typeof d.project.id==='string'?d.project.id:'';return /^chan_[A-Za-z0-9]+$/.test(id)?id:''};
-const viewOf=key=>key?'p-'+key.slice(5):'no-project';
+// On a team page a member's project is keyed <member id>|<project id>, so
+// two members' documents never share a tile, a view, a style or a card, even
+// where one names the other's project or thread. Its view adds the member's id.
+const enc=s=>String(s).replace(/[^A-Za-z0-9]/g,c=>'-'+c.codePointAt(0).toString(16)+'-');
+const viewOf=key=>{const i=key.indexOf('|');if(i<0)return key?'p-'+key.slice(5):'no-project';const c=key.slice(i+1);return (c?'p-'+c.slice(5):'no-project')+'--'+enc(key.slice(0,i))};
+const groupOf=d=>d._who?`${d._who}|${keyOf(d)}`:keyOf(d);
 // A thread's own view: #t- and its document's id, each character but a letter
 // or digit written as -<hex code>-, so two ids never share a view.
 const threadView=id=>'t-'+String(id).replace(/[^A-Za-z0-9]/g,c=>'-'+c.codePointAt(0).toString(16)+'-');
@@ -285,14 +290,14 @@ const card=(d,id,tag,h='h2')=>{
 const groups=docs=>{
   const by=new Map();
   for(const x of docs){
-    const key=keyOf(x.d);
-    if(!by.has(key))by.set(key,{key,name:'',who:x.d._who||'',docs:[]});
+    const key=groupOf(x.d),chan=keyOf(x.d);
+    if(!by.has(key))by.set(key,{key,chan,name:'',who:x.d._who||'',docs:[]});
     const g=by.get(key);g.docs.push(x);
     const n=x.d.project&&typeof x.d.project.name==='string'?x.d.project.name.trim():'';
     if(!g.name&&n)g.name=n;
   }
   // A name set on the page wins: a thread may not have learned its project's name.
-  for(const g of by.values()){const n=styleOf(g.key).name;if(n)g.name=n;if(!g.name)g.name=g.key?'Project '+g.key.slice(5,13):'No project';}
+  for(const g of by.values()){const n=styleOf(g.key).name;if(n)g.name=n;if(!g.name)g.name=g.chan?'Project '+g.chan.slice(5,13):'No project';}
   return [...by.values()];
 };
 // The view the link names: a project's own (#p-…, or #no-project), or none.
@@ -414,7 +419,7 @@ const wanted=()=>location.hash.slice(1);
   const thread=(gs,view)=>{
     // A link to a document another stands in for opens the one shown for its thread.
     const v=all.find(x=>threadView(x.id)===view);
-    const x=v&&(docs.includes(v)?v:docs.find(y=>threadOf(y.d)===threadOf(v.d)));
+    const x=v&&(docs.includes(v)?v:docs.find(y=>(y.d._who||'')===(v.d._who||'')&&threadOf(y.d)===threadOf(v.d)));
     const g=x&&gs.find(g=>g.docs.includes(x));
     document.title=`${x&&isWaiting(x.d)?'(1) ':''}${x?x.d.title||'Progress':'Thread'}: live progress`;
     $('empty').hidden=!!x;
@@ -479,7 +484,7 @@ const wanted=()=>location.hash.slice(1);
     // refreshes first, so a refresh never takes the card's place. A thread's
     // own documents stay unless shown: only the thread itself writes those.
     const x=all.find(x=>x.id===b.dataset.id),t=x?threadOf(x.d):'';
-    const fills=t?all.filter(y=>y!==x&&threadOf(y.d)===t&&isRefill(y.d)).map(y=>y.path):[];
+    const fills=t?all.filter(y=>y!==x&&(y.d._who||'')===(x.d._who||'')&&threadOf(y.d)===t&&isRefill(y.d)).map(y=>y.path):[];
     try{
       if(!x)throw new Error('gone');
       const r=await Promise.allSettled(fills.map(p=>db.doc(p).delete()));
@@ -491,15 +496,13 @@ const wanted=()=>location.hash.slice(1);
   // Cards turn stale by the clock alone, so draw again each minute.
   setInterval(()=>{if(docs.length)draw()},60*1000);
   // The page's own documents, and on a team page each member's, by member id
-  // ('' for the page's own). A member's styles and brands count only for the
-  // projects whose threads are theirs, so no one restyles another's tile; the
-  // page's own picks win over a member's.
+  // ('' for the page's own). A member's styles and brands are keyed to that
+  // member's projects only, so no one restyles another's tile.
   const parts=new Map(),pStyles=new Map(),pBrands=new Map();let ownBrands=new Map();
   const merge=()=>{
     all=[...parts.values()].flat().sort((a,b)=>at(b.d)-at(a.d));
     docs=oneEach(all);
-    const owner=new Map();for(const x of all){const k=keyOf(x.d);if(k&&!owner.has(k))owner.set(k,x.d._who||'');}
-    const theirs=m=>[...m].flatMap(([id,s])=>[...s].filter(([k])=>owner.get(k)===id));
+    const theirs=m=>[...m].flatMap(([id,s])=>[...s].map(([k,v])=>[`${id}|${k}`,v]));
     saved=new Map([...theirs(pStyles),...top]);restyle();
     brands=new Map([...theirs(pBrands),...ownBrands]);
     draw();
