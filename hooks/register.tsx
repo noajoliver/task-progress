@@ -845,9 +845,13 @@ const unescapeAttr = (s: string): string =>
     return code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : whole
   })
 
+// What a relay quotes, the person's cited words and the sender's note, ahead
+// of the wake it carries: a tag in there names nothing.
+const QUOTED = /<(cited|note)\b[^>]*>[\s\S]*?<\/\1>/g
+
 // The project a wake names, if any; its name cut to a tag's length.
 const projectIn = (text: string): Project | undefined => {
-  const at = PROJECT_TAG.exec(text)
+  const at = PROJECT_TAG.exec(text.replace(QUOTED, ''))
   if (at === null) return undefined
   const attr = NAME_ATTR.exec(at[3] ?? '')
   const raw = attr?.[1] ?? attr?.[2] ?? ''
@@ -856,13 +860,53 @@ const projectIn = (text: string): Project | undefined => {
   return name === '' ? { id: at[2]! } : { id: at[2]!, name }
 }
 
-// What a thread knows of its project after one more wake: the first project
-// named stays; a later wake for the same project may add its name.
-const learnProject = (known: Project | undefined, text: string): Project | undefined => {
-  const seen = projectIn(text)
+// What a thread knows of its project after one more sighting: the first
+// project named stays; a later one for the same project may add its name.
+const mergeProject = (known: Project | undefined, seen: Project | undefined): Project | undefined => {
   if (seen === undefined) return known
   if (known === undefined) return seen
   return known.name === undefined && seen.id === known.id && seen.name !== undefined ? seen : known
+}
+
+// What a thread knows of its project after one more wake.
+const learnProject = (known: Project | undefined, text: string): Project | undefined =>
+  mergeProject(known, projectIn(text))
+
+// The project as the thread's session context names it, in plain text and
+// not as a tag: Project: "Name" (id: `chan_…`).
+const WHERE_PROJECT = /^Project: "([^\n]{1,200}?)" \(id: `(chan_[A-Za-z0-9]+)`\)/m
+const projectInWhere = (text: string): Project | undefined => {
+  const at = WHERE_PROJECT.exec(text)
+  if (at === null) return undefined
+  const name = at[1]!.trim().slice(0, 80)
+  return name === '' ? { id: at[2]! } : { id: at[2]!, name }
+}
+
+// A thread's project as its transcript names it, for a thread whose wakes, as
+// the mod saw them, left the name out: the first wake can reach the session
+// before the mod has loaded, and later wakes name the id alone. The session
+// context and that first wake are both in the transcript. Only a user row
+// that is one of those, from its first character, is read: a wake
+// (<wake …>, or the coordinator's relay that carries the first) or the
+// session context (<session-context …>). Text a reminder, a skill or a tool
+// quotes counts for nothing. Answers undefined when the transcript could not
+// be read, so a later update can try again.
+const WAKE_ROW = /^\s*<(?:wake|coordinator-relay|relay)[\s>]/
+const CONTEXT_ROW = /^\s*<session-context[\s>]/
+async function projectFromTranscript(
+  $: Pick<EngineInterface, 'session'>,
+  known: Project | undefined,
+): Promise<{ project: Project | undefined } | undefined> {
+  const rows = await $.session.messages().catch(() => undefined)
+  if (!Array.isArray(rows)) return undefined
+  let p = known
+  for (const row of rows) {
+    if (row.role !== 'user' || typeof row.text !== 'string') continue
+    if (CONTEXT_ROW.test(row.text)) p = mergeProject(p, projectInWhere(row.text))
+    else if (WAKE_ROW.test(row.text)) p = learnProject(p, row.text)
+    if (p?.name !== undefined) break
+  }
+  return { project: p }
 }
 
 // The thread a wake is for: <thread ts="cmsg_…">.
@@ -1217,11 +1261,16 @@ type PageChange =
   | { op: 'set'; data: PageDoc | (Brand & { updatedAt: string }) }
   | { op: 'update'; data: Record<string, unknown> }
 
-// The page link for a project: the option, else the environment variable.
-async function pageLinkOf($: Pick<EngineInterface, 'env'>, option: string, project: string | undefined): Promise<string> {
-  // An environment the host won't read counts as unset.
+// The page setting: the option, else the environment variable. An
+// environment the host won't read counts as unset.
+async function pageSettingOf($: Pick<EngineInterface, 'env'>, option: string): Promise<string> {
   const setting = option !== '' ? option : ((await $.env.get('TASK_PROGRESS_PAGE').catch(() => undefined)) ?? '')
-  return pageFor(setting.trim(), project)
+  return setting.trim()
+}
+
+// The page link for a project.
+async function pageLinkOf($: Pick<EngineInterface, 'env'>, option: string, project: string | undefined): Promise<string> {
+  return pageFor(await pageSettingOf($, option), project)
 }
 
 // Writes one update to the live page; answers how it went, in a few words.
@@ -1504,6 +1553,9 @@ export const register: Register = (on, options) => {
   const brandFound = new Map<string, Brand | null>()
   const brandBusy = new Set<string>()
   const brandDone = new Map<string, true>()
+  // The sessions whose transcript was read for their project's name, this run.
+  const nameSought = new Set<string>()
+  const nameFound = new Map<string, Project>()
   // How the last page write went, as said on a call result.
   let reportedOutcome = ''
 
@@ -1715,17 +1767,43 @@ export const register: Register = (on, options) => {
       const session = await $.session.id().catch(() => undefined)
       const mine = <T,>(v: Record<string, T> | undefined): T | undefined =>
         session === undefined ? undefined : v?.[session]
-      const project = mine(await read($, projectOf).catch(() => undefined))
+      const known = mine(await read($, projectOf).catch(() => undefined))
       const thread = mine(await read($, threadOf).catch(() => undefined))
       // From here a wait's change is queued for the page too; this document
       // reads the wait when its turn to be written comes, so neither one
       // written before it is overwritten with an older wait.
       if (session !== undefined)
         await update($, pageSent, v => (v[session] === true ? v : { ...v, [session]: true })).catch(() => undefined)
-      const doc = pageDoc(applied.m, list, applied.ids, now, project, { thread })
-      const work = queuePage(async () =>
-        writePage($, { op: 'set', data: await withWait($, session, doc) }, livePageOption, project?.id, pageCache),
-      )
+      // A project with no name yet, or none known: the transcript is read for
+      // it inside the page's queue, so the call waits no longer than PAGE_WAIT,
+      // and once a run, once a read has answered. With no page set nothing is
+      // read: writePage writes nowhere then.
+      const named = async (): Promise<Project | undefined> => {
+        if (session === undefined) return known
+        // Read again in the queue: a job ahead of this one may have found it.
+        const stored = mine(await read($, projectOf).catch(() => undefined))
+        const current = mergeProject(mergeProject(stored, known), nameFound.get(session))
+        if (current?.name !== undefined || nameSought.has(session)) return current
+        if ((await pageSettingOf($, livePageOption)) === '') return current
+        const fromTranscript = await projectFromTranscript($, current)
+        if (fromTranscript === undefined) return current
+        nameSought.add(session)
+        const found = mergeProject(current, fromTranscript.project)
+        if (found === undefined || found === current) return current
+        // Kept for the run too, should the stored copy not take it.
+        nameFound.set(session, found)
+        await update($, projectOf, v => {
+          const kept = mergeProject(v[session], found)
+          return kept === v[session] || kept === undefined ? v : { ...v, [session]: kept }
+        }).catch(() => undefined)
+        return found
+      }
+      const work = queuePage(async () => {
+        const project = await named()
+        const doc = pageDoc(applied.m, list, applied.ids, now, project, { thread })
+        return writePage($, { op: 'set', data: await withWait($, session, doc) }, livePageOption, project?.id, pageCache)
+      })
+      const project = known
       // The project's logo and color: found once a run, outside the page's
       // queue, where the thread has a page; written behind the update. A
       // project's document keeps the first repo folder that wrote it, so threads
