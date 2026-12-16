@@ -138,7 +138,7 @@ Set in the plugin's config menu or under `pluginConfigs.task-progress` in settin
 
 | option | default | what it does |
 | --- | --- | --- |
-| `autoOpen` | true | open the pane when a session starts (it waits for a wide enough window) |
+| `autoOpen` | true | open the pane the first time a session has something to show (a task, a checklist step or a subagent), so a session that plans nothing, such as a project's chat, opens none; it waits for a wide enough window |
 | `nudge` | true | add the planning section to the system prompt |
 | `band` | true | show the summary line above the prompt while the pane is not on screen |
 | `activity` | true | show the latest tool call under the thread and each running agent |

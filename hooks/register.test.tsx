@@ -78,12 +78,16 @@ const engine = (
   calls: Record<string, unknown>[] = [],
   refuseChecklist = false,
   clock?: () => number,
+  opened: string[] = [],
 ) => {
   let n = 0
   let t = 1_700_000_000_000
   on('clock.now', () => ({ value: clock === undefined ? t++ : clock() }))
   on('command.register', () => ({ value: { command: 'task-progress' } }))
-  on('ui.open', () => ({ value: { isPlaced: true } }))
+  on('ui.open', (_, e) => {
+    opened.push(e.id)
+    return { value: { isPlaced: true } }
+  })
   on('ui.close', () => ({ value: undefined }))
   on('session.start', (_, e) => ({ cwd: e.cwd }))
   on('tool.call', (_, e) => {
@@ -2748,3 +2752,33 @@ test(
     expect(docs.get(`${TEAM_ID} people/u_me/projects/chan_A1`)?.data).toEqual({ team: true, icon: '📦' })
   },
 )
+
+// ---- when the pane opens -----------------------------------------------------
+
+test('the pane opens at the first task, not when the session starts', async ($, on) => {
+  const opened: string[] = []
+  engine(on, [], [], false, undefined, opened)
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await $.prompt.submit({ text: 'hello', wait: true, origin: { kind: 'composer' } })
+  expect(opened).toEqual([])
+  await $.tool.call({ tool: 'TaskCreate', subject: 'One', description: '' } as never)
+  await $.tool.call({ tool: 'TaskCreate', subject: 'Two', description: '' } as never)
+  expect(opened).toHaveLength(1)
+})
+
+test('the pane opens at the first checklist step too', async ($, on) => {
+  const opened: string[] = []
+  engine(on, [], [], false, undefined, opened)
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  expect(opened).toEqual([])
+  await $.tool.call(card('Job\n\n✱ One'))
+  expect(opened).toHaveLength(1)
+})
+
+test('with autoOpen off the pane waits for the command', { options: { autoOpen: false } }, async ($, on) => {
+  const opened: string[] = []
+  engine(on, [], [], false, undefined, opened)
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await $.tool.call({ tool: 'TaskCreate', subject: 'One', description: '' } as never)
+  expect(opened).toEqual([])
+})

@@ -2136,10 +2136,22 @@ const USAGE = 'Usage: /task-progress [open | close | clear]'
 
 // ---- the mod ---------------------------------------------------------------
 
+// The pane opens the first time its session has something to show (a task, a
+// checklist step or a subagent), so a session that plans nothing, such as a
+// project's coordinator, gets no empty pane.
+async function openOnWork($: Pick<EngineInterface, 'ui' | 'state'>, pane: { opened: boolean }): Promise<void> {
+  if (pane.opened) return
+  const m = await read($, model)
+  if (m.tasks.length === 0 && m.agents.length === 0) return
+  pane.opened = true
+  await $.ui.open({ id: PANE, title: TITLE }).catch(() => undefined)
+}
+
 export const register: Register = (on, options) => {
   const flag = (name: string, fallback: boolean): boolean =>
     typeof options[name] === 'boolean' ? (options[name] as boolean) : fallback
   const autoOpen = flag('autoOpen', true)
+  const pane = { opened: !autoOpen }
   const nudge = flag('nudge', true)
   const band = flag('band', true)
   const activity = flag('activity', true)
@@ -2269,7 +2281,8 @@ export const register: Register = (on, options) => {
       name: 'task-progress',
       description: 'Open the Progress pane; "clear" forgets the tree, "close" closes the pane',
     })
-    if (autoOpen) void $.ui.open({ id: PANE, title: TITLE })
+    // A reload with work already kept opens the pane at once.
+    if (autoOpen) await openOnWork($, pane).catch(() => undefined)
 
     return next(e)
   })
@@ -2435,6 +2448,7 @@ export const register: Register = (on, options) => {
     if (ran.deny !== undefined || ran.isError === true) return ran
     try {
       await update($, model, m => applyChecklist(m, applied.state, loop, list, now).m)
+      await openOnWork($, pane).catch(() => undefined)
       await update($, checklist, s => ({ ...s, [loop]: applied.state }))
     } catch {
       // The card went out; the mirror catches up at the next update.
@@ -2574,6 +2588,7 @@ export const register: Register = (on, options) => {
       createdAt: now,
     }
     await update($, model, m => upsertTask(m, node))
+    await openOnWork($, pane).catch(() => undefined)
 
     return ran
   }).catch(($, e, next) => next(e))
@@ -2601,6 +2616,7 @@ export const register: Register = (on, options) => {
     const loop = e.agentId ?? MAIN
     const now = await $.clock.now()
     await update($, model, m => applyTodos(m, loop, e.todos, now))
+    await openOnWork($, pane).catch(() => undefined)
 
     return ran
   }).catch(($, e, next) => next(e))
@@ -2622,6 +2638,7 @@ export const register: Register = (on, options) => {
         startedAt: now,
       }),
     )
+    await openOnWork($, pane).catch(() => undefined)
 
     return ran
   }).catch(($, e, next) => next(e))
