@@ -121,10 +121,61 @@ To find a project's id, ask Claude in a thread of that project. Pin the view in 
 ## 6. Check it works
 
 1. Start a **new** project thread (a thread that was already running keeps the plugin and settings it started with).
-2. Give it something with a few steps.
+2. Give it one of the test prompts below.
 3. Open the page. The thread should appear under its project within a few seconds of its first checklist update.
 
 If it doesn't, ask the thread whether its checklist calls returned a line starting `task-progress live page: failed:`. That line says why the write failed.
+
+## Test prompts
+
+Paste these into a new thread to check each part of the setup. None of them changes a file, repo or setting. Run them once in each place you set up: a project in the cloud, and a project on each computer that runs project threads.
+
+### Checklist card, page and "Waiting on you"
+
+In a new thread of the project you want to check:
+
+```
+Test the task-progress setup. Change no files, repos or settings.
+Keep a checklist of four steps and mark each one as you go:
+1. Report the task-progress plugin version this session loaded (from its plugin.json among the session's plugins) and whether this thread runs in the cloud or on a computer.
+2. Report whether TASK_PROGRESS_PAGE is set and its value, and whether the livePage option is set.
+3. Run one subagent that lists the working folder, and mark this step in progress before you start it.
+4. Report any line starting "task-progress live page" that a checklist call returned, or say there was none.
+Then end your reply with this question as its first sentence, and wait for my answer: "Did this thread show up on the progress page under this project's name?"
+```
+
+What to look for:
+
+- **On the thread's checklist card**: a title row with a count, a percentage and a bar of colored squares; a `⤷` row for the subagent under step 3.
+- **In the reply**: a version that matches the latest release, the page link in step 2, and no `task-progress live page: failed:` line in step 4.
+- **On the page**: the thread under this project's name, its bar filling as the steps finish, then "Waiting on you" with the question.
+- **After you answer**: the "Waiting on you" flag goes away. That checks that answers are heard.
+
+### The project's tile
+
+In a new thread of a project that works in a git repo:
+
+```
+Check this project's tile on the task-progress page. Change no files, repos or settings.
+Keep a checklist of three steps:
+1. Report the task-progress plugin version, whether this thread runs in the cloud or on a computer, and the git repos in its working folder.
+2. Read-only: name the logo file and the brand color the task-progress brand search would pick from those repos (a logo-named SVG or PNG of 24 KB or less, and --brand, --primary or --accent in the default theme), or say there are none.
+3. Report any line starting "task-progress live page" that a checklist call returned.
+Then end your reply with this question as its first sentence, and wait for my answer: "Does this project's tile show the right name, icon and color?"
+```
+
+The tile should show the project's name, and the repo's logo and color if step 2 found them. If not, use the picker in the project's view ("Name, icon and color").
+
+### The pane (terminal or Code tab)
+
+In a new Claude Code session on a computer, outside a project:
+
+```
+Test the task-progress pane. Change no files.
+Plan three steps with the task list, give the first step two subtasks (metadata.parent set to its id), and work through them one at a time. While the first step is in progress, run one subagent that lists the working folder.
+```
+
+The pane (or, while it's closed, the line above the prompt) should show the steps as nested bars, with the subagent under the first step. If it doesn't open, run `/task-progress`.
 
 ## When something is missing
 
@@ -158,4 +209,4 @@ For each cloud environment your projects use:
 For each project:
 
 - [ ] View pinned in its chat (step 5)
-- [ ] A new thread shows on the page (step 6)
+- [ ] The checklist test prompt passes in a new thread (step 6)
