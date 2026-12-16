@@ -1159,6 +1159,163 @@ const pageFor = (setting: string, project: string | undefined): string => {
   return named.find(at => at !== null && at[1] === project)?.[2] ?? ''
 }
 
+// ---- the team page -------------------------------------------------------------
+
+// A team page (page/index.html shared with a team as Contributor) rolls up its
+// members' progress. Each member's threads write only under their own id
+// there, people/<id>/progress/<session>, beside a people/<id> document that
+// lists them; the page's rules refuse anything else. A thread writes there
+// only for a project switched on in its own page's picker (`team: true` on
+// projects/<project id>), so nothing reaches a team page unless its person
+// chose it.
+
+// The team page setting: the option, else the environment variable. One link.
+async function teamSettingOf($: Pick<EngineInterface, 'env'>, option: string): Promise<string> {
+  const setting = option !== '' ? option : ((await $.env.get('TASK_PROGRESS_TEAM_PAGE').catch(() => undefined)) ?? '')
+  return setting.trim()
+}
+
+// What a run knows of the team page: its id once looked up, the member's id
+// there (from db_whoami), the pages whose people/<id> document it has made
+// sure of, each project's switch as last read, and the documents it wrote.
+export type TeamState = {
+  cache: PageCache
+  member?: { slug: string; id: string }
+  listed: Set<string>
+  switches: Map<string, { at: number; on: boolean }>
+  wrote: Set<string>
+}
+
+export const newTeamState = (): TeamState => ({ cache: {}, listed: new Set(), switches: new Map(), wrote: new Set() })
+
+// A switch is read again once this old, so turning it on or off takes effect
+// within a minute.
+const SWITCH_TTL = 60 * 1000
+
+// The member's id in a db_whoami answer: the top-level "id" of the JSON it
+// answers with, on its own or as one line of the answer.
+const memberIdIn = (text: string): string | undefined => {
+  for (const part of [text, ...text.split('\n')]) {
+    try {
+      const got: unknown = JSON.parse(part.trim())
+      const id = typeof got === 'object' && got !== null ? (got as { id?: unknown }).id : undefined
+      if (typeof id === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(id)) return id
+    } catch {
+      // not this part
+    }
+  }
+  return undefined
+}
+
+// The one document a db_get answers with: what its untrusted-document tag
+// holds, as JSON; undefined where it holds none.
+const storedDoc = (text: string): Record<string, unknown> | undefined => {
+  const body = /<(untrusted-document-[^\s>]+)[^>]*>([\s\S]*?)<\/\1>/.exec(text)?.[2]?.trim()
+  if (body === undefined || body === '') return undefined
+  try {
+    const doc: unknown = JSON.parse(body)
+    return typeof doc === 'object' && doc !== null && !Array.isArray(doc) ? (doc as Record<string, unknown>) : undefined
+  } catch {
+    return undefined
+  }
+}
+
+// Whether a project is switched onto the team page, read from the thread's
+// own page. No own page, or a project never switched on, is off. A read that
+// fails keeps the last answer.
+async function teamSwitch(
+  $: PageDollar,
+  option: string,
+  project: string,
+  personal: PageCache,
+  team: TeamState,
+  now: number,
+): Promise<boolean> {
+  const was = team.switches.get(project)
+  if (was !== undefined && now - was.at < SWITCH_TTL) return was.on
+  const link = await pageLinkOf($, option, project)
+  let on = false
+  if (link !== '') {
+    const at = await pageAt($, link, personal)
+    if (typeof at === 'string') return was?.on ?? false
+    const got = await $.mcp.call(at.server, 'db_get', { slug: at.page.slug, path: `projects/${project}` })
+    if (got.isError) return was?.on ?? false
+    on = storedDoc(textOf(got))?.team === true
+  }
+  team.switches.set(project, { at: now, on })
+  return on
+}
+
+// Whether a document is no longer on a page (cleared there).
+async function clearedAt($: PageDollar, at: { server: string; page: { slug: string } }, path: string): Promise<boolean> {
+  const got = await $.mcp.call(at.server, 'db_get', { slug: at.page.slug, path })
+  return !got.isError && /"exists"\s*:\s*false/.test(textOf(got))
+}
+
+// Writes one change to this session's document on the team page, where its
+// project is switched on; a project switched off takes back what this run
+// wrote there. Answers how it went, in a few words.
+async function writeTeam(
+  $: PageDollar & Pick<EngineInterface, 'clock'>,
+  change: PageChange,
+  option: string,
+  teamOption: string,
+  project: string | undefined,
+  personal: PageCache,
+  team: TeamState,
+): Promise<string> {
+  const link = await teamSettingOf($, teamOption)
+  if (link === '' || project === undefined) return 'off'
+  const now = await $.clock.now()
+  const on = await teamSwitch($, option, project, personal, team, now)
+  if (!on && team.wrote.size === 0) return 'off'
+  const at = await pageAt($, link, team.cache)
+  if (typeof at === 'string') return at
+  if (team.member?.slug !== at.page.slug) {
+    const got = await $.mcp.call(at.server, 'db_whoami', { slug: at.page.slug })
+    const id = got.isError ? undefined : memberIdIn(textOf(got))
+    if (id === undefined) return `failed: db_whoami on ${at.server} gave no id: ${textOf(got).slice(0, 200)}`
+    team.member = { slug: at.page.slug, id }
+  }
+  const path = `people/${team.member.id}/${pageDocPath(await $.session.id())}`
+  if (!on) {
+    if (!team.wrote.has(path)) return 'off'
+    const gone = await writeAt($, link, { op: 'delete' }, team.cache, path)
+    if (gone.startsWith('written') || (await clearedAt($, at, path))) {
+      team.wrote.delete(path)
+      return `gone: ${path}`
+    }
+    return gone
+  }
+  // A wait changes the document already there, if there is one: an update
+  // refused because it is gone (cleared on the page) is no failure, and never
+  // brings the card back.
+  if (change.op === 'update') {
+    const wrote = await writeAt($, link, change, team.cache, path)
+    if (wrote.startsWith('written')) team.wrote.add(path)
+    else if (await clearedAt($, at, path)) {
+      team.wrote.delete(path)
+      return `kept: ${path} was cleared`
+    }
+    return wrote
+  }
+  // The member's own document lists them on the page: made once a run.
+  if (!team.listed.has(at.page.slug)) {
+    const listed = await writeAt(
+      $,
+      link,
+      { op: 'set', data: { updatedAt: new Date(now).toISOString() } },
+      team.cache,
+      `people/${team.member.id}`,
+    )
+    if (!listed.startsWith('written')) return listed
+    team.listed.add(at.page.slug)
+  }
+  const wrote = await writeAt($, link, change, team.cache, path)
+  if (wrote.startsWith('written')) team.wrote.add(path)
+  return wrote
+}
+
 // ---- a project's own logo and color ------------------------------------------
 
 // What a thread finds of its project's look in the repo it works in: a small
@@ -1569,8 +1726,9 @@ const brandDocPath = (project: string): string => `brands/${project}`
 // A change is an update, which the artifacts server refuses where the document
 // is gone (cleared from the page): a wait never brings a cleared card back.
 type PageChange =
-  | { op: 'set'; data: PageDoc | (Brand & { updatedAt: string }) }
+  | { op: 'set'; data: PageDoc | (Brand & { updatedAt: string }) | { updatedAt: string } }
   | { op: 'update'; data: Record<string, unknown> }
+  | { op: 'delete' }
 
 // The page setting: the option, else the environment variable. An
 // environment the host won't read counts as unset.
@@ -1598,6 +1756,16 @@ async function writePage(
 ): Promise<string> {
   const link = await pageLinkOf($, option, project)
   if (link === '') return 'off'
+  return writeAt($, link, change, cache, docPath ?? pageDocPath(await $.session.id()), replaces)
+}
+
+// The artifacts server and the page's id for a link, the id looked up once
+// and kept in the cache; or why not, in a few words.
+async function pageAt(
+  $: PageDollar,
+  link: string,
+  cache: PageCache,
+): Promise<{ server: string; page: NonNullable<PageCache['page']> } | string> {
   let server = pickPageServer((await $.tool.list()).map(t => t.name))
   // A deferred server's tools may be missing from the list: ask for it by name.
   if (server === undefined) {
@@ -1617,13 +1785,26 @@ async function writePage(
       cache.page = { link, slug }
     }
   }
-  const page = cache.page
+  return { server, page: cache.page }
+}
+
+// Writes one change to one document of the page at a link.
+async function writeAt(
+  $: PageDollar,
+  link: string,
+  change: PageChange,
+  cache: PageCache,
+  path: string,
+  replaces?: (stored: string) => boolean,
+): Promise<string> {
+  const at = await pageAt($, link, cache)
+  if (typeof at === 'string') return at
+  const { server, page } = at
   const { slug } = page
-  const path = docPath ?? pageDocPath(await $.session.id())
   const write = (ifVersion: number | undefined) =>
     $.mcp.call(server, 'db_write', {
       slug,
-      ops: [{ op: change.op, path, data: change.data, ...(ifVersion === undefined ? {} : { ifVersion }) }],
+      ops: [{ op: change.op, path, ...('data' in change ? { data: change.data } : {}), ...(ifVersion === undefined ? {} : { ifVersion }) }],
       ...(page.sharedLive === undefined ? {} : { shared_live: page.sharedLive }),
     })
   let wrote = await write((await read($, pageVersion))[path])
@@ -1856,6 +2037,7 @@ export const register: Register = (on, options) => {
   const card = flag('checklist', true)
   const stepFigures = flag('subtaskProgress', true)
   const livePageOption = typeof options.livePage === 'string' ? options.livePage.trim() : ''
+  const teamPageOption = typeof options.teamPage === 'string' ? options.teamPage.trim() : ''
   // The live page's writes, in order; its id once looked up; whether it is public.
   let pageWork: Promise<string> = Promise.resolve('off')
   const pageCache: PageCache = {}
@@ -1888,6 +2070,30 @@ export const register: Register = (on, options) => {
       () => work().catch((err: unknown) => `failed: ${err instanceof Error ? err.message : String(err)}`),
       () => 'failed',
     ))
+  // The team page: what this run knows of it, its own queue of writes, the
+  // last failure not yet followed by a write that went through, and the one
+  // the checklist result last said. Its writes go one after another in a queue
+  // of their own, so neither the checklist call nor the thread's own page ever
+  // waits on them.
+  const team = newTeamState()
+  let teamWork: Promise<void> = Promise.resolve()
+  let teamFailed = ''
+  let teamReported = ''
+  const queueTeam = (work: () => Promise<string>): void => {
+    teamWork = teamWork.then(
+      () =>
+        work().then(
+          outcome => {
+            if (outcome.startsWith('failed')) teamFailed = outcome
+            else if (outcome.startsWith('written')) teamFailed = ''
+          },
+          (err: unknown) => {
+            teamFailed = `failed: ${err instanceof Error ? err.message : String(err)}`
+          },
+        ),
+      () => undefined,
+    )
+  }
 
   // Its thread from the first wake that names one; and the person's own word
   // ends what the thread asked them.
@@ -1915,7 +2121,10 @@ export const register: Register = (on, options) => {
       try {
         const wrote = await changeWait($, w => ({ held: w.held }))
         if (wrote !== undefined)
+          {
           void queuePage(() => writePage($, wrote.change, livePageOption, wrote.project, pageCache))
+          queueTeam(() => writeTeam($, wrote.change, livePageOption, teamPageOption, wrote.project, pageCache, team))
+        }
       } catch {
         // The wait stays shown until the next change.
       }
@@ -1936,7 +2145,10 @@ export const register: Register = (on, options) => {
         return sameWait(w.held, held) ? w : { ...w, held }
       })
       if (wrote !== undefined)
-        void queuePage(() => writePage($, wrote.change, livePageOption, wrote.project, pageCache))
+        {
+          void queuePage(() => writePage($, wrote.change, livePageOption, wrote.project, pageCache))
+          queueTeam(() => writeTeam($, wrote.change, livePageOption, teamPageOption, wrote.project, pageCache, team))
+        }
     } catch {
       // Only the page's wait is lost.
     }
@@ -2035,7 +2247,10 @@ export const register: Register = (on, options) => {
         const reply = askServer(String(call.tool)) !== undefined
         const wrote = await settleAnswered($, waitChecked, heldHere, reply)
         if (wrote !== undefined)
+          {
           void queuePage(() => writePage($, wrote.change, livePageOption, wrote.project, pageCache))
+          queueTeam(() => writeTeam($, wrote.change, livePageOption, teamPageOption, wrote.project, pageCache, team))
+        }
       } catch {
         // Checked again at the next call.
       }
@@ -2072,7 +2287,10 @@ export const register: Register = (on, options) => {
         // The turn's own ask: its answer comes in a later turn.
         if (typeof ask === 'object') waitChecked.set(session, 'asked')
         if (wrote !== undefined)
+          {
           void queuePage(() => writePage($, wrote.change, livePageOption, wrote.project, pageCache))
+          queueTeam(() => writeTeam($, wrote.change, livePageOption, teamPageOption, wrote.project, pageCache, team))
+        }
       } catch {
         // The message went out; only the page's wait is lost.
       }
@@ -2165,6 +2383,15 @@ export const register: Register = (on, options) => {
         const doc = pageDoc(applied.m, list, applied.ids, now, project, { thread })
         return writePage($, { op: 'set', data: await withWait($, session, doc) }, livePageOption, project?.id, pageCache)
       })
+      // The same document on the team page, once the thread's own page has
+      // its write (so the project's name is learned once), with the wait as it
+      // stands when this write's turn comes.
+      queueTeam(async () => {
+        await work.catch(() => undefined)
+        const project = await named()
+        const doc = pageDoc(applied.m, list, applied.ids, now, project, { thread })
+        return writeTeam($, { op: 'set', data: await withWait($, session, doc) }, livePageOption, teamPageOption, project?.id, pageCache, team)
+      })
       const project = known
       // The project's logo and color: found once a run, outside the page's
       // queue, where the thread has a page; written behind the update. A
@@ -2209,8 +2436,14 @@ export const register: Register = (on, options) => {
         pageNote = `task-progress live page: ${outcome}`
       reportedOutcome = outcome
     }
-    if (pageNote !== undefined)
-      return { ...ran, context: [...(ran.context ?? []), pageNote] }
+    // A team page write that failed is said at the next update, once for each
+    // new reason: it runs behind the thread's own page.
+    const teamNote =
+      teamFailed !== '' && teamFailed !== teamReported ? `task-progress team page: ${teamFailed}` : undefined
+    if (teamNote !== undefined) teamReported = teamFailed
+    const notes = [pageNote, teamNote].filter((n): n is string => n !== undefined)
+    if (notes.length > 0)
+      return { ...ran, context: [...(ran.context ?? []), ...notes] }
     return ran
   }).catch(($, e, next) => next(e))
 

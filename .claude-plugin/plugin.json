@@ -1,7 +1,7 @@
 {
   "name": "task-progress",
   "displayName": "Task Progress",
-  "version": "1.0.2",
+  "version": "1.1.0",
   "description": "A pane of nested progress bars: the thread's tasks, their subtasks, and the subagents working on them.",
   "author": {
     "name": "noajoliver",
@@ -47,6 +47,12 @@
       "type": "boolean",
       "default": true,
       "description": "On the project thread's checklist card, give an open step with sub-steps or subagents their count and percentage"
+    },
+    "teamPage": {
+      "title": "Team progress page",
+      "type": "string",
+      "default": "",
+      "description": "Your team's progress page (page/index.html shared with your organization as Contributor). Each update of a project you switched on with Show on the team page, on your own page, is also written there under your id. Empty: off. The TASK_PROGRESS_TEAM_PAGE environment variable sets it too."
     },
     "livePage": {
       "title": "Live progress page",

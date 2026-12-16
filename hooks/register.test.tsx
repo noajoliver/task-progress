@@ -72,10 +72,16 @@ const barText = async (ui: Pick<Mounted, 'find' | 'findAll'>, label: RegExp) => 
 }
 
 // The engine beneath the plugin: each hook here answers for it.
-const engine = (on: On, sent: string[] = [], calls: Record<string, unknown>[] = [], refuseChecklist = false) => {
+const engine = (
+  on: On,
+  sent: string[] = [],
+  calls: Record<string, unknown>[] = [],
+  refuseChecklist = false,
+  clock?: () => number,
+) => {
   let n = 0
   let t = 1_700_000_000_000
-  on('clock.now', () => ({ value: t++ }))
+  on('clock.now', () => ({ value: clock === undefined ? t++ : clock() }))
   on('command.register', () => ({ value: { command: 'task-progress' } }))
   on('ui.open', () => ({ value: { isPlaced: true } }))
   on('ui.close', () => ({ value: undefined }))
@@ -2337,3 +2343,241 @@ test('the last declaration of a default theme color wins, a non-hex one unsettin
   await settleBrand()
   expect(brandWrites(calls).at(-1)?.data).toEqual(expect.objectContaining({ color: '#2f6fe4', from: 'shop' }))
 })
+
+// ---- the team page ----------------------------------------------------------
+
+const TEAM_ID = '7a1c2b3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d'
+
+// Two pages beneath the writer, the thread's own and the team's, each a store
+// of documents: db_get answers as the artifacts server does (a summary, then
+// the document inside an untrusted-document tag), db_whoami names the member,
+// and db_write keeps versions, refusing a write whose ifVersion is off.
+const twoPages = (on: On, calls: McpCall[], own: Record<string, Record<string, unknown>> = {}) => {
+  const docs = new Map<string, { version: number; data?: Record<string, unknown> }>()
+  for (const [path, data] of Object.entries(own)) docs.set(`${PAGE_ID} ${path}`, { version: 1, data })
+  on('session.id', () => ({ value: 'sess/1' }))
+  on('tool.list', () => ({ value: [DB_WRITE, CHECKLIST].map(name => ({ name, description: '', mcp: true })) }))
+  on('mcp.call', (_, e) => {
+    calls.push({ server: e.server, tool: e.tool, args: e.args })
+    const text = (t: string, isError = false) => ({ value: { content: [{ type: 'text', text: t }], isError } })
+    const slug = String(e.args.slug)
+    if (slug !== PAGE_ID && slug !== TEAM_ID) return text('Refused: not an artifact id', true)
+    if (e.tool === 'db_whoami') return text('{"id":"u_me","role":"interact"}')
+    if (e.tool === 'db_get') {
+      const d = docs.get(`${slug} ${String(e.args.path)}`)
+      return d === undefined
+        ? text('{"exists":false}')
+        : text(`{"notice":"…","exists":true,"version":${d.version}}\n<untrusted-document-ab12>\n${JSON.stringify(d.data ?? {})}\n</untrusted-document-ab12>`)
+    }
+    const op = (e.args.ops as { op: string; path: string; ifVersion?: number; data?: Record<string, unknown> }[])[0]!
+    const key = `${slug} ${op.path}`
+    const d = docs.get(key)
+    if (op.op === 'update' && d === undefined) return text('Refused: no such document', true)
+    if (op.ifVersion !== d?.version) return text('Refused: the document has changed', true)
+    if (op.op === 'delete') {
+      docs.delete(key)
+      return text('{"results":[{}]}')
+    }
+    const version = (d?.version ?? 0) + 1
+    docs.set(key, { version, data: op.data })
+    return text(`{"results":[{"version":${version}}]}`)
+  })
+  return docs
+}
+
+const teamWrites = (calls: McpCall[]) =>
+  calls.filter(c => c.tool === 'db_write' && c.args.slug === TEAM_ID).map(c => (c.args.ops as Record<string, unknown>[])[0]!)
+
+test(
+  "a project switched on writes the thread's updates to the team page under the member's own id",
+  { options: { livePage: PAGE_ID, teamPage: TEAM_ID } },
+  async ($, on) => {
+    const calls: McpCall[] = []
+    engine(on)
+    twoPages(on, calls, { 'projects/chan_A1': { team: true, color: 'red' } })
+    await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+    await $.prompt.submit({ text: wake('chan_A1', 'Shop'), wait: true, origin: { kind: 'projects-relay' } })
+    await $.tool.call(card('Job\n\n✱ One'))
+    await settle()
+    await $.tool.call(card('Job\n\n✓ One'))
+    await settle()
+    // The thread's own page gets every update as before.
+    expect(calls.filter(c => c.tool === 'db_write' && c.args.slug === PAGE_ID && (c.args.ops as { path: string }[])[0]!.path === 'progress/sess_1')).toHaveLength(2)
+    // The team page: the member's document once a run, then the thread's,
+    // under people/<id>, the second update naming the version the first made.
+    const team = teamWrites(calls)
+    expect(team.map(w => `${w.op} ${w.path}`)).toEqual([
+      'set people/u_me',
+      'set people/u_me/progress/sess_1',
+      'set people/u_me/progress/sess_1',
+    ])
+    expect(team[1]!.data).toMatchObject({ title: 'Job', project: { id: 'chan_A1', name: 'Shop' } })
+    expect(team[2]!.ifVersion).toBe(1)
+    // The member's id is asked once, and the switch is read from the own page.
+    expect(calls.filter(c => c.tool === 'db_whoami').map(c => c.args.slug)).toEqual([TEAM_ID])
+    expect(calls.filter(c => c.tool === 'db_get' && c.args.path === 'projects/chan_A1').map(c => c.args.slug)).toEqual([PAGE_ID])
+  },
+)
+
+test(
+  'a project not switched on never reaches the team page',
+  { options: { livePage: PAGE_ID, teamPage: TEAM_ID } },
+  async ($, on) => {
+    const calls: McpCall[] = []
+    engine(on)
+    twoPages(on, calls, { 'projects/chan_A1': { team: false, color: 'red' } })
+    await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+    await $.prompt.submit({ text: wake('chan_A1'), wait: true, origin: { kind: 'projects-relay' } })
+    await $.tool.call(card('Job\n\n✱ One'))
+    await settle()
+    expect(calls.filter(c => c.args.slug === TEAM_ID)).toEqual([])
+    expect(calls.filter(c => c.tool === 'db_whoami')).toEqual([])
+  },
+)
+
+test(
+  'with no own page, or a thread outside a project, nothing reaches the team page',
+  { options: { teamPage: TEAM_ID } },
+  async ($, on) => {
+    const calls: McpCall[] = []
+    engine(on)
+    twoPages(on, calls)
+    await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+    await $.tool.call(card('Job\n\n✱ One'))
+    await $.prompt.submit({ text: wake('chan_A1'), wait: true, origin: { kind: 'projects-relay' } })
+    await $.tool.call(card('Job\n\n✓ One'))
+    await settle()
+    expect(calls).toEqual([])
+  },
+)
+
+test('TASK_PROGRESS_TEAM_PAGE sets the team page when the option is empty', { options: { livePage: PAGE_ID } }, async ($, on) => {
+  const calls: McpCall[] = []
+  engine(on)
+  twoPages(on, calls, { 'projects/chan_A1': { team: true } })
+  on('env.get', (_, e) => ({ value: e.name === 'TASK_PROGRESS_TEAM_PAGE' ? TEAM_ID : undefined }))
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await $.prompt.submit({ text: wake('chan_A1'), wait: true, origin: { kind: 'projects-relay' } })
+  await $.tool.call(card('Job\n\n✱ One'))
+  await settle()
+  expect(teamWrites(calls).map(w => w.path)).toEqual(['people/u_me', 'people/u_me/progress/sess_1'])
+})
+
+test(
+  "a project switched off takes back the document this run wrote on the team page",
+  { options: { livePage: PAGE_ID, teamPage: TEAM_ID } },
+  async ($, on) => {
+    const calls: McpCall[] = []
+    let t = 1_800_000_000_000
+    engine(on, [], [], false, () => t)
+    const docs = twoPages(on, calls, { 'projects/chan_A1': { team: true } })
+    await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+    await $.prompt.submit({ text: wake('chan_A1'), wait: true, origin: { kind: 'projects-relay' } })
+    await $.tool.call(card('Job\n\n✱ One'))
+    await settle()
+    // Switched off on the own page; read again once a minute has passed.
+    docs.set(`${PAGE_ID} projects/chan_A1`, { version: 2, data: { team: false } })
+    t += 30 * 1000
+    await $.tool.call(card('Job\n\n✱ One\n○ Two'))
+    await settle()
+    expect(teamWrites(calls).map(w => `${w.op} ${w.path}`)).toEqual(['set people/u_me', 'set people/u_me/progress/sess_1', 'set people/u_me/progress/sess_1'])
+    t += 60 * 1000
+    await $.tool.call(card('Job\n\n✓ One\n○ Two'))
+    await settle()
+    const team = teamWrites(calls)
+    expect(team.map(w => `${w.op} ${w.path}`).slice(3)).toEqual(['delete people/u_me/progress/sess_1'])
+    expect(team[3]!.ifVersion).toBe(2)
+    expect(docs.has(`${TEAM_ID} people/u_me/progress/sess_1`)).toBe(false)
+    // Off, later updates leave the team page alone.
+    t += 60 * 1000
+    await $.tool.call(card('Job\n\n✓ One\n✓ Two'))
+    await settle()
+    expect(teamWrites(calls)).toHaveLength(4)
+  },
+)
+
+test(
+  'a team page write that fails is said on the next checklist result, once',
+  { options: { livePage: PAGE_ID, teamPage: 'https://claude.ai/artifact/Gone' } },
+  async ($, on) => {
+    const calls: McpCall[] = []
+    engine(on)
+    twoPages(on, calls, { 'projects/chan_A1': { team: true } })
+    await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+    await $.prompt.submit({ text: wake('chan_A1'), wait: true, origin: { kind: 'projects-relay' } })
+    const first = await $.tool.call(card('Job\n\n✱ One'))
+    await settle()
+    const second = await $.tool.call(card('Job\n\n✓ One'))
+    await settle()
+    const third = await $.tool.call(card('Job\n\n✓ One\n○ Two'))
+    expect(first.context ?? []).toEqual([])
+    expect(second.context).toEqual([expect.stringMatching(/^task-progress team page: failed: get_artifact/)])
+    expect(third.context ?? []).toEqual([])
+  },
+)
+
+test('a wait reaches the team page too, once its thread has written there', { options: { livePage: PAGE_ID, teamPage: TEAM_ID } }, async ($, on) => {
+  const calls: McpCall[] = []
+  engine(on)
+  twoPages(on, calls, { 'projects/chan_A1': { team: true } })
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await $.prompt.submit({ text: personWake, wait: true, origin: { kind: 'projects-relay' } })
+  await $.tool.call(card('Job\n\n✱ One'))
+  await settle()
+  await $.tool.call({ tool: DECIDE, question: 'Which layout?', options: [], recommended: 0 } as never)
+  await settle()
+  const team = teamWrites(calls)
+  expect(team.map(w => `${w.op} ${w.path}`)).toEqual([
+    'set people/u_me',
+    'set people/u_me/progress/sess_1',
+    'update people/u_me/progress/sess_1',
+  ])
+  expect(team[2]!.data).toMatchObject({ waiting: { kind: 'decision', text: 'Which layout?' } })
+  expect(team[2]!.ifVersion).toBe(1)
+})
+
+test(
+  'a wait on a card cleared from the team page is no failure and never brings the card back',
+  { options: { livePage: PAGE_ID, teamPage: TEAM_ID } },
+  async ($, on) => {
+    const calls: McpCall[] = []
+    engine(on)
+    const docs = twoPages(on, calls, { 'projects/chan_A1': { team: true } })
+    await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+    await $.prompt.submit({ text: personWake, wait: true, origin: { kind: 'projects-relay' } })
+    await $.tool.call(card('Job\n\n✱ One'))
+    await settle()
+    // The owner clears the card on the team page.
+    docs.delete(`${TEAM_ID} people/u_me/progress/sess_1`)
+    await $.tool.call({ tool: DECIDE, question: 'Which layout?', options: [], recommended: 0 } as never)
+    await settle()
+    expect(docs.has(`${TEAM_ID} people/u_me/progress/sess_1`)).toBe(false)
+    const next = await $.tool.call(card('Job\n\n✓ One'))
+    expect((next.context ?? []).filter(c => c.includes('team page'))).toEqual([])
+  },
+)
+
+test(
+  'a wait reaches a team page document an earlier run of the thread wrote',
+  { options: { livePage: PAGE_ID, teamPage: TEAM_ID } },
+  async ($, on) => {
+    const calls: McpCall[] = []
+    engine(on)
+    const docs = twoPages(on, calls, { 'projects/chan_A1': { team: true } })
+    docs.set(`${TEAM_ID} people/u_me/progress/sess_1`, { version: 4, data: { title: 'Job' } })
+    on('mcp.call', { tool: 'db_whoami' }, () => ({
+      value: { content: [{ type: 'text', text: 'Who you are here:\n{"asLevel":"interact","id":"u_me","role":"contributor"}' }], isError: false },
+    }))
+    // A new process: the transcript says the thread's document was sent.
+    on('state.get', (_, e, next) =>
+      (e as { key: string }).key === 'pageSent' ? { value: { value: { 'sess/1': true }, version: 1 } } : next(e),
+    )
+    await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+    await $.prompt.submit({ text: personWake, wait: true, origin: { kind: 'projects-relay' } })
+    await $.tool.call({ tool: DECIDE, question: 'Which layout?', options: [], recommended: 0 } as never)
+    await settle()
+    const team = teamWrites(calls).filter(w => w.path === 'people/u_me/progress/sess_1')
+    expect(team.at(-1)).toMatchObject({ op: 'update', data: { waiting: { kind: 'decision' } } })
+    expect(docs.get(`${TEAM_ID} people/u_me/progress/sess_1`)?.version).toBe(5)
+  },
+)

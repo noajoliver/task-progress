@@ -21,7 +21,7 @@ The mod is one hooks module, `hooks/register.tsx`, shipped as readable TypeScrip
 - The session's task list and subagents, from the task tools (`TaskCreate`, `TaskUpdate`, `TodoWrite`), subagent starts and reports, and the name of each tool call, for the activity line.
 - In a project thread, the text of each checklist update, and of its decision cards and replies, to tell whether the thread is waiting on you.
 - In a project thread, the messages that reach the session, and the conversation's transcript (its saved messages): once a session to find its project's name, and while a wait is open to see whether you have answered it.
-- The `TASK_PROGRESS_PAGE` environment variable.
+- The `TASK_PROGRESS_PAGE` and `TASK_PROGRESS_TEAM_PAGE` environment variables.
 - Only when a live page is set: files in the session's working folder, to find the repo's logo (an SVG or PNG of 24 KB or less) and brand colour (from stylesheets or a web manifest). It reads no file that is a link or lies outside that folder.
 
 **Changes**
@@ -32,6 +32,7 @@ The mod is one hooks module, `hooks/register.tsx`, shipped as readable TypeScrip
 **Sends**
 - Nothing, unless you set a live page (the `livePage` option or `TASK_PROGRESS_PAGE`). It is off by default.
 - With a live page set, each checklist update is written to that page's database through the `claude-artifacts` MCP server (`get_artifact`, `db_get`, `db_write`), with no prompt. A write holds the checklist's header, its project's id and name, its id in the project, its steps with their state, its subagents, and what it is waiting on you for. Each project's document also gets the logo and colour found in its repo and the repo's folder name. The page is an artifact you published yourself, in your own account. No other server or host gets any of this.
+- With a team page also set (the `teamPage` option or `TASK_PROGRESS_TEAM_PAGE`), the mod reads each project's switch from your own page (`db_get` on `projects/<project id>`) about once a minute, asks the team page for your id there (`db_whoami`), and writes the same document for each project you switched on to the team page, under that id (`people/<id>/progress/<session id>`), beside a `people/<id>` document holding only when you were last listed. A project switched off has this run's document taken back (`db_write` delete). The team page is a page someone in your organization published and shared with you; everyone it is shared with sees what reaches it.
 - Session state (the tree, the page's version) is kept in Claude Code's own mod state, where the session runs. The thread's project, its id in the project, an open wait and whether the page has its document yet are kept with the conversation, in its transcript file, so a resumed session still has them.
 
 ## How the tree is built
@@ -76,7 +77,7 @@ The page's link with no `#` (or with `#all`) opens the dashboard: a tile for eve
 
 ### A team page
 
-The same `page/index.html` can serve as a team page on a Claude Team or Enterprise plan: one page that rolls up each member's progress. Each member's threads write only under their own id there, `people/<id>/progress/<session id>`, beside a `people/<id>` document, with their projects' picks and repo brands under `people/<id>/projects` and `people/<id>/brands`. Threads start writing there in a later version; this version adds the page's side.
+The same `page/index.html` can serve as a team page on a Claude Team or Enterprise plan: one page that rolls up each member's progress. Each member's threads write only under their own id there, `people/<id>/progress/<session id>`, beside a `people/<id>` document, with their projects' picks and repo brands under `people/<id>/projects` and `people/<id>/brands`. Each member's threads write there for the projects they switched on (below), once the team page is set for them: the `teamPage` option or `TASK_PROGRESS_TEAM_PAGE`, which an Owner can set for everyone in managed settings (`env`).
 
 1. Publish `page/index.html` as an artifact of your own with a database whose rules let each member write only their own part, and the `user` capability with the `profile` scope, so the page can show names:
 
@@ -88,7 +89,7 @@ The same `page/index.html` can serve as a team page on a Claude Team or Enterpri
 
 On a team page, the dashboard adds a People line (each member, with their threads going and waiting), each project's tile names its member, and a wait reads "Waiting on <name>" when it is someone else's. A member clears their own cards; the page's owner and Editors clear any. Each member's project keeps its own tile and view (its link adds the member's id), even where two members' threads name the same project or thread, and takes only that member's picks and repo brand; the picker shows only for the page's own projects. Names come from the page's `user` capability and are never stored. A team page needs that capability: without it the page can't tell whose a thread is, and every member's wait reads as someone else's.
 
-On your own page, a project's "Name, icon and color" picker has a **Show on the team page** switch, stored with the project's picks (`team`). Nothing reaches a team page unless its project is switched on.
+On your own page, a project's "Name, icon and color" picker has a **Show on the team page** switch, stored with the project's picks (`team`). Nothing reaches a team page unless its project is switched on, so a thread writes there only where its person has their own page too. A thread reads the switch at its first update and again at updates a minute or more later. Switched off, a thread takes back its document at its next update; a document a thread wrote in an earlier run stays until it is cleared. Each team page write runs behind the thread's own page, so the checklist call doesn't wait for it, and one that fails is said on the next checklist result (`task-progress team page: failed: ...`), once for each new reason. A wait reaches the team page once the thread has written its document there in this run. Projects' picks and repo brands don't reach the team page yet.
 
 ### Threads waiting on you
 
@@ -143,6 +144,7 @@ Set in the plugin's config menu or under `pluginConfigs.task-progress` in settin
 | `activity` | true | show the latest tool call under the thread and each running agent |
 | `checklist` | true | in a project thread, add the summary and the subagents to each checklist update |
 | `subtaskProgress` | true | in a project thread, give each open step with sub-steps or subagents their count and percentage |
+| `teamPage` | (empty) | your team's page (see A team page); each update of a project switched on there is also written to it, under your id. `TASK_PROGRESS_TEAM_PAGE` sets it too |
 | `livePage` | (empty) | your live progress page, one link for every project (or `<project id>=<link>` per project); each checklist update is also written there, with the thread's project (see Live page). `TASK_PROGRESS_PAGE` sets it too |
 
 ## Install
