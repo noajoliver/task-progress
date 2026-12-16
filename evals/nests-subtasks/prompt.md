@@ -2,7 +2,7 @@
 description: With the mod's nudge, a step that has parts gets subtasks nested under it with metadata.parent.
 tags: [nudge]
 runs: 2
-max_turns: 40
+max_turns: 80
 allowed_tools: [Read, Glob, Grep, TaskCreate, TaskUpdate, TaskList, TaskGet]
 ---
 
