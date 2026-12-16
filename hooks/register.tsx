@@ -1193,11 +1193,11 @@ export const newTeamState = (): TeamState => ({ cache: {}, listed: new Set(), sw
 const SWITCH_TTL = 60 * 1000
 const MEMBER_ID = /"id"\s*:\s*"([A-Za-z0-9_-]{1,128})"/
 
-// The one document a db_get answers with: the first line inside its
-// untrusted-document tag, as JSON; undefined where it holds none.
+// The one document a db_get answers with: what its untrusted-document tag
+// holds, as JSON; undefined where it holds none.
 const storedDoc = (text: string): Record<string, unknown> | undefined => {
-  const body = /<untrusted-document-[A-Za-z0-9]+>\r?\n([^\n]*)/.exec(text)?.[1]
-  if (body === undefined) return undefined
+  const body = /<(untrusted-document-[A-Za-z0-9]+)>([\s\S]*?)<\/\1>/.exec(text)?.[2]?.trim()
+  if (body === undefined || body === '') return undefined
   try {
     const doc: unknown = JSON.parse(body)
     return typeof doc === 'object' && doc !== null && !Array.isArray(doc) ? (doc as Record<string, unknown>) : undefined
@@ -2038,13 +2038,30 @@ export const register: Register = (on, options) => {
       () => work().catch((err: unknown) => `failed: ${err instanceof Error ? err.message : String(err)}`),
       () => 'failed',
     ))
-  // The team page: what this run knows of it, and how its last write went and
-  // which failure the checklist result last said. Its writes queue behind the
-  // thread's own page, so the checklist call never waits on them; each one
-  // sets teamLast.
+  // The team page: what this run knows of it, its own queue of writes, the
+  // last failure not yet followed by a write that went through, and the one
+  // the checklist result last said. Its writes go one after another in a queue
+  // of their own, so neither the checklist call nor the thread's own page ever
+  // waits on them.
   const team = newTeamState()
-  let teamLast = ''
+  let teamWork: Promise<void> = Promise.resolve()
+  let teamFailed = ''
   let teamReported = ''
+  const queueTeam = (work: () => Promise<string>): void => {
+    teamWork = teamWork.then(
+      () =>
+        work().then(
+          outcome => {
+            if (outcome.startsWith('failed')) teamFailed = outcome
+            else if (outcome.startsWith('written')) teamFailed = ''
+          },
+          (err: unknown) => {
+            teamFailed = `failed: ${err instanceof Error ? err.message : String(err)}`
+          },
+        ),
+      () => undefined,
+    )
+  }
 
   // Its thread from the first wake that names one; and the person's own word
   // ends what the thread asked them.
@@ -2074,7 +2091,7 @@ export const register: Register = (on, options) => {
         if (wrote !== undefined)
           {
           void queuePage(() => writePage($, wrote.change, livePageOption, wrote.project, pageCache))
-          void queuePage(async () => (teamLast = await writeTeam($, wrote.change, livePageOption, teamPageOption, wrote.project, pageCache, team)))
+          queueTeam(() => writeTeam($, wrote.change, livePageOption, teamPageOption, wrote.project, pageCache, team))
         }
       } catch {
         // The wait stays shown until the next change.
@@ -2098,7 +2115,7 @@ export const register: Register = (on, options) => {
       if (wrote !== undefined)
         {
           void queuePage(() => writePage($, wrote.change, livePageOption, wrote.project, pageCache))
-          void queuePage(async () => (teamLast = await writeTeam($, wrote.change, livePageOption, teamPageOption, wrote.project, pageCache, team)))
+          queueTeam(() => writeTeam($, wrote.change, livePageOption, teamPageOption, wrote.project, pageCache, team))
         }
     } catch {
       // Only the page's wait is lost.
@@ -2200,7 +2217,7 @@ export const register: Register = (on, options) => {
         if (wrote !== undefined)
           {
           void queuePage(() => writePage($, wrote.change, livePageOption, wrote.project, pageCache))
-          void queuePage(async () => (teamLast = await writeTeam($, wrote.change, livePageOption, teamPageOption, wrote.project, pageCache, team)))
+          queueTeam(() => writeTeam($, wrote.change, livePageOption, teamPageOption, wrote.project, pageCache, team))
         }
       } catch {
         // Checked again at the next call.
@@ -2240,7 +2257,7 @@ export const register: Register = (on, options) => {
         if (wrote !== undefined)
           {
           void queuePage(() => writePage($, wrote.change, livePageOption, wrote.project, pageCache))
-          void queuePage(async () => (teamLast = await writeTeam($, wrote.change, livePageOption, teamPageOption, wrote.project, pageCache, team)))
+          queueTeam(() => writeTeam($, wrote.change, livePageOption, teamPageOption, wrote.project, pageCache, team))
         }
       } catch {
         // The message went out; only the page's wait is lost.
@@ -2331,10 +2348,17 @@ export const register: Register = (on, options) => {
       }
       const work = queuePage(async () => {
         const project = await named()
-        const doc = await withWait($, session, pageDoc(applied.m, list, applied.ids, now, project, { thread }))
-        const wrote = await writePage($, { op: 'set', data: doc }, livePageOption, project?.id, pageCache)
-        void queuePage(async () => (teamLast = await writeTeam($, { op: 'set', data: doc }, livePageOption, teamPageOption, project?.id, pageCache, team)))
-        return wrote
+        const doc = pageDoc(applied.m, list, applied.ids, now, project, { thread })
+        return writePage($, { op: 'set', data: await withWait($, session, doc) }, livePageOption, project?.id, pageCache)
+      })
+      // The same document on the team page, once the thread's own page has
+      // its write (so the project's name is learned once), with the wait as it
+      // stands when this write's turn comes.
+      queueTeam(async () => {
+        await work.catch(() => undefined)
+        const project = await named()
+        const doc = pageDoc(applied.m, list, applied.ids, now, project, { thread })
+        return writeTeam($, { op: 'set', data: await withWait($, session, doc) }, livePageOption, teamPageOption, project?.id, pageCache, team)
       })
       const project = known
       // The project's logo and color: found once a run, outside the page's
@@ -2383,8 +2407,8 @@ export const register: Register = (on, options) => {
     // A team page write that failed is said at the next update, once for each
     // new reason: it runs behind the thread's own page.
     const teamNote =
-      teamLast !== teamReported && teamLast.startsWith('failed') ? `task-progress team page: ${teamLast}` : undefined
-    teamReported = teamLast
+      teamFailed !== '' && teamFailed !== teamReported ? `task-progress team page: ${teamFailed}` : undefined
+    if (teamNote !== undefined) teamReported = teamFailed
     const notes = [pageNote, teamNote].filter((n): n is string => n !== undefined)
     if (notes.length > 0)
       return { ...ran, context: [...(ran.context ?? []), ...notes] }
