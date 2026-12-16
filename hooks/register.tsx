@@ -101,9 +101,11 @@ const waitingOf = atom(
 
 const NUDGE = `# Task progress pane
 
-This session shows a live tree of progress bars built from the task list, so keep the list true to the work:
-- Before multi-step work, plan it with TaskCreate, one task per step. Set a task to in_progress with TaskUpdate when you start it and to completed as soon as it is done.
-- When you break a task into smaller steps, give each step metadata {"parent": "<id of the task it belongs to>"} so it nests under that task. Nest as deep as the work goes.
+The person follows this session in a live pane of progress bars built from your task list. The pane is empty unless you keep the list, so:
+- A question you can answer without tool calls needs no task list.
+- Any other work with more than one step, or covering more than one item (files, modules, sections, checks), gets a task list: one task per step or item, created as soon as you know them and before you start on any of them. Finding them first (loading the task tools, listing files) is fine; reading or checking an item is working on it, so the list comes before that. Do this even when the work looks small. Use TaskCreate, or TodoWrite where the session has only that.
+- When a step or item has parts, create each part as its own task right after it, with metadata {"parent": "<its task id>"}, so it nests underneath. Nest as deep as the work goes.
+- Set a task to in_progress when you start it, and to completed as soon as it is done, not all at the end.
 - A step much larger or smaller than its siblings may carry metadata {"weight": <number>}; 1 is the default.
 - Set the task you are working on to in_progress before you spawn subagents for it; their work then nests under it.`
 

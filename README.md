@@ -42,7 +42,7 @@ The mod is one hooks module, `hooks/register.tsx`, shipped as readable TypeScrip
 - If tasks name each other as parent in a loop, the loop is cut at its oldest task, which then shows at the top level.
 - Progress is weighted: a leaf counts its weight when completed; a parent is as far along as its children, scaled to its own weight; a completed parent closes everything beneath it. Agents are transparent: as far as their tasks are.
 
-Where the session has a task list, a short system-prompt section asks Claude to plan multi-step work with the task list, to set `metadata.parent` when it breaks a task down, and to mark a task in progress before spawning subagents for it. Turn it off with the `nudge` option.
+Where the session has a task list, a short system-prompt section asks Claude to keep one for any work beyond a question it can answer without tools: one task per step or item, created as soon as it knows them and before starting on any; parts nested under their step with `metadata.parent`; tasks marked in progress and completed as it goes; and a task marked in progress before spawning subagents for it. Turn it off with the `nudge` option.
 
 ## In a project thread
 
@@ -158,7 +158,15 @@ The pane draws on the terminal, the desktop app, VS Code and the mobile apps; th
 
 ## Development
 
-Run `claude plugin test .` and `claude plugin validate . --strict` from the repository. `tsconfig.json` extends `.claude-plugin/types/tsconfig.json`, which Claude Code writes the first time it loads the mod (from your mods folder or with `--plugin-dir`); it is not committed.
+Run `claude plugin test .` and `claude plugin validate . --strict` from the repository.
+
+`evals/` holds four eval cases for `claude plugin eval`, which run Claude with and without the mod and compare. They check that the planning note reaches Claude (`hears-the-nudge`), that multi-step work gets a task list kept current (`plans-with-tasks`), that a step's parts nest under it with `metadata.parent` (`nests-subtasks`), and that a one-line question gets no task list (`quiet-on-small-asks`). Two cases write a small sample codebase into the run's empty workspace with a scaffold script, so pass `--scaffold`:
+
+```bash
+claude plugin eval . --scaffold --model claude-opus-5-5
+```
+
+Each case runs twice with the mod and twice without; results go to `evals/results/` (not committed). `tsconfig.json` extends `.claude-plugin/types/tsconfig.json`, which Claude Code writes the first time it loads the mod (from your mods folder or with `--plugin-dir`); it is not committed.
 
 ## Look
 
