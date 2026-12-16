@@ -321,7 +321,7 @@ const wanted=()=>location.hash.slice(1);
     // The page's own threads (not a member's on a team page) can be shown on a
     // team page too: their threads write there once this is switched on.
     const own=docs.some(x=>!x.d._who&&keyOf(x.d)===key);
-    const tp=!own?'':s.team?`<p>Shown on your team page: your threads of this project write their progress there too. <button class="repo" data-team="off">Stop showing it</button></p>`:`<p>Not shown on your team page. <button class="repo" data-team="on">Show it on the team page</button></p>`;
+    const tp=!own?'':s.team?`<p>Shown on your team page: threads of this project write their progress there too, from the version of the mod that adds team pages. <button class="repo" data-team="off">Stop showing it</button></p>`:`<p>Not shown on your team page. <button class="repo" data-team="on">Show it on the team page</button></p>`;
     return `<div class="pick">${from}${tp}<form class="nm"><label for="pname">Name</label><input id="pname" maxlength="80" value="${esc(s.name)}" placeholder="As the Projects app names it" autocomplete="off"><button type="submit">Save name</button></form><p>Color</p><div class="sw">${Object.keys(COLORS).map(c=>`<button data-color="${c}" style="--pc:${COLORS[c]}" aria-label="${c}" title="${c}" aria-pressed="${s.color===c}"></button>`).join('')}</div><p>Icon</p><div class="ic">${Object.keys(ICONS).map(n=>`<button data-icon="${n}" aria-label="${n}" title="${n}" aria-pressed="${(s.icon||'')===n}">${svg(n)}</button>`).join('')}</div>${pickNote?`<p class="err" role="status">${esc(pickNote)}</p>`:''}</div>`};
   // Draw a view, tinted in its project's color, keeping the focus on the
   // button that had it, as a live update redraws the whole view.
@@ -520,7 +520,7 @@ const wanted=()=>location.hash.slice(1);
   let user=null;
   const named=async()=>{if(!user)return;const ids=[...pStyles.keys()];if(!ids.length)return;
     try{const ps=await user.profiles(ids);for(const id of ids)names.set(id,ps&&ps[id]&&ps[id].name||'');draw()}catch(e){}};
-  claude.use('user').then(async u=>{if(!u)return;user=u;
+  Promise.resolve().then(()=>claude.use('user')).then(async u=>{if(!u)return;user=u;
     try{me=await u.id()||''}catch(e){}
     try{editor=await u.canEdit()}catch(e){editor=null}
     try{owns=await u.isOwner()}catch(e){owns=null}
