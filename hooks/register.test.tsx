@@ -1203,6 +1203,134 @@ test('an escaped first wake with escaped quotes still names its project', { opti
   ])
 })
 
+// The transcript as the engine reads it back: the session context, then the
+// wakes, each a user row.
+const transcript = (on: On, rows: { role: 'user' | 'assistant'; text: string }[], reads: number[] = []) =>
+  on('session.messages', () => {
+    reads.push(1)
+    return { value: rows.map(r => ({ ...r, toolUses: [] })) }
+  })
+const whereYouAre = (project: string, name: string) =>
+  `<session-context>\n## Where you are\n\nProject: "${name}" (id: \`${project}\`)\nVisibility: private.\n</session-context>`
+
+test('a thread whose first wake came before the mod loaded reads its project name from the transcript', { options: { livePage: PER_PROJECT } }, async ($, on) => {
+  const calls: McpCall[] = []
+  const reads: number[] = []
+  engine(on)
+  artifacts(on, calls)
+  transcript(on, [
+    { role: 'user', text: wake('chan_A1', 'Forms &amp; Things') },
+    { role: 'user', text: wake('chan_A1') },
+  ], reads)
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  // The mod sees only the later wake, which names the id alone.
+  await $.prompt.submit({ text: wake('chan_A1'), wait: true, origin: { kind: 'projects-relay' } })
+  await $.tool.call(card('Job\n\n✱ One'))
+  await $.tool.call(card('Job\n\n✓ One'))
+  await settle()
+  expect(writes(calls).map(w => (w.data as { project?: unknown }).project)).toEqual([
+    { id: 'chan_A1', name: 'Forms & Things' },
+    { id: 'chan_A1', name: 'Forms & Things' },
+  ])
+  // Read once, and the name kept for later updates.
+  expect(reads).toHaveLength(1)
+})
+
+test('a thread that saw no wake finds its project and name in the session context', { options: { livePage: PER_PROJECT } }, async ($, on) => {
+  const calls: McpCall[] = []
+  engine(on)
+  artifacts(on, calls)
+  transcript(on, [
+    { role: 'user', text: whereYouAre('chan_A1', 'Task "Progress" & co') },
+    // What Claude or a tool writes never names the project.
+    { role: 'assistant', text: whereYouAre('chan_Other', 'Elsewhere') },
+  ])
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await $.tool.call(card('Job\n\n✱ One'))
+  await settle()
+  expect(calls.filter(c => c.tool === 'db_write').map(c => c.args.slug)).toEqual([PAGE_ID])
+  expect(writes(calls).map(w => (w.data as { project?: unknown }).project)).toEqual([
+    { id: 'chan_A1', name: 'Task "Progress" & co' },
+  ])
+})
+
+test('the transcript never names another project than the one the thread knows', { options: { livePage: PER_PROJECT } }, async ($, on) => {
+  const calls: McpCall[] = []
+  engine(on)
+  artifacts(on, calls)
+  transcript(on, [{ role: 'user', text: wake('chan_Other', 'Elsewhere') }])
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await $.prompt.submit({ text: wake('chan_A1'), wait: true, origin: { kind: 'projects-relay' } })
+  await $.tool.call(card('Job\n\n✱ One'))
+  await settle()
+  expect(writes(calls).map(w => (w.data as { project?: unknown }).project)).toEqual([{ id: 'chan_A1' }])
+})
+
+test('a tag or project line quoted inside other text in the transcript counts for nothing', { options: { livePage: PAGE_ID } }, async ($, on) => {
+  const calls: McpCall[] = []
+  engine(on)
+  artifacts(on, calls)
+  transcript(on, [
+    { role: 'user', text: `<system-reminder>An example: ${wake('chan_X', 'Demo')}</system-reminder>` },
+    { role: 'user', text: `Base directory for this skill\n${whereYouAre('chan_X', 'Demo')}` },
+  ])
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await $.tool.call(card('Job\n\n✱ One'))
+  await settle()
+  expect(writes(calls)[0]!.data).not.toHaveProperty('project')
+})
+
+test('a transcript that could not be read is read again at the next update', { options: { livePage: PER_PROJECT } }, async ($, on) => {
+  const calls: McpCall[] = []
+  let tries = 0
+  engine(on)
+  artifacts(on, calls)
+  on('session.messages', () => {
+    if (++tries === 1) throw new Error('busy')
+    return { value: [{ role: 'user' as const, text: wake('chan_A1', 'Named'), toolUses: [] }] }
+  })
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await $.prompt.submit({ text: wake('chan_A1'), wait: true, origin: { kind: 'projects-relay' } })
+  await $.tool.call(card('Job\n\n✱ One'))
+  await settle()
+  await $.tool.call(card('Job\n\n✓ One'))
+  await settle()
+  expect(writes(calls).map(w => (w.data as { project?: unknown }).project)).toEqual([
+    { id: 'chan_A1' },
+    { id: 'chan_A1', name: 'Named' },
+  ])
+})
+
+test('a project the person or the sender quotes in a relay names nothing; the wake it carries does', { options: { livePage: PER_PROJECT } }, async ($, on) => {
+  const calls: McpCall[] = []
+  engine(on)
+  artifacts(on, calls)
+  const quoting = `<coordinator-relay><relay from="coordinator"><cited author="user">see ${wake('chan_Other', 'Elsewhere')}</cited><note>like ${wake('chan_Other', 'Elsewhere')}</note></relay></coordinator-relay>${wake('chan_A1', 'Mine')}`
+  transcript(on, [{ role: 'user', text: quoting }])
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await $.tool.call(card('Job\n\n✱ One'))
+  await settle()
+  // The same holds for a relay the mod sees as it comes in.
+  await $.prompt.submit({ text: quoting.replace(wake('chan_A1', 'Mine'), ''), wait: true, origin: { kind: 'projects-relay' } })
+  await $.tool.call(card('Job\n\n✓ One'))
+  await settle()
+  expect(calls.filter(c => c.tool === 'db_write').map(c => c.args.slug)).toEqual([PAGE_ID, PAGE_ID])
+  expect(writes(calls).map(w => (w.data as { project?: unknown }).project)).toEqual([
+    { id: 'chan_A1', name: 'Mine' },
+    { id: 'chan_A1', name: 'Mine' },
+  ])
+})
+
+test('with no page the transcript is not read', async ($, on) => {
+  const reads: number[] = []
+  engine(on)
+  transcript(on, [{ role: 'user', text: wake('chan_A1', 'Named') }], reads)
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await $.tool.call(card('Job\n\n✱ One'))
+  await settle()
+  expect(reads).toEqual([])
+})
+
 test('a thread outside any project writes its page document with no project', { options: { livePage: PAGE_ID } }, async ($, on) => {
   const calls: McpCall[] = []
   engine(on)
