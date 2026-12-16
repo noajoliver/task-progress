@@ -137,7 +137,15 @@ The pane draws on the terminal, the desktop app, VS Code and the mobile apps; th
 
 ## Development
 
-Run `claude plugin test .` and `claude plugin validate .` from the repository. `tsconfig.json` extends `.claude-plugin/types/tsconfig.json`, which Claude Code writes the first time it loads the mod (from your mods folder or with `--plugin-dir`); it is not committed.
+Run `claude plugin test .` and `claude plugin validate .` from the repository.
+
+`evals/` holds four eval cases for `claude plugin eval`, which run Claude with and without the mod and compare. They check that the planning note reaches Claude (`hears-the-nudge`), that multi-step work gets a task list kept current (`plans-with-tasks`), that a step's parts nest under it with `metadata.parent` (`nests-subtasks`), and that a one-line question gets no task list (`quiet-on-small-asks`). Two cases write a small sample codebase into the run's empty workspace with a scaffold script, so pass `--scaffold`:
+
+```bash
+claude plugin eval . --scaffold --model claude-opus-5-5
+```
+
+Each case runs twice with the mod and twice without; results go to `evals/results/` (not committed). `tsconfig.json` extends `.claude-plugin/types/tsconfig.json`, which Claude Code writes the first time it loads the mod (from your mods folder or with `--plugin-dir`); it is not committed.
 
 ## Look
 
