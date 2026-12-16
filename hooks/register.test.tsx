@@ -1166,6 +1166,39 @@ test('each page document names its project, the name learned from a later wake',
   ])
 })
 
+// The first wake, as the coordinator's relay carries it: its tags escaped.
+const relayedWake = (project: string, name: string) =>
+  `<coordinator-relay>&lt;wake reason="spawn"&gt;&lt;project id="${project}" name="${name}" type="project"&gt;&lt;thread ts="cmsg_1"&gt;&lt;/thread&gt;&lt;/project&gt;&lt;/wake&gt;<note>go</note></coordinator-relay>`
+
+test('a thread learns its project name from the escaped first wake in the relay', { options: { livePage: PER_PROJECT } }, async ($, on) => {
+  const calls: McpCall[] = []
+  engine(on)
+  artifacts(on, calls)
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await $.prompt.submit({ text: relayedWake('chan_A1', 'Forms &amp;amp; Things'), wait: true, origin: { kind: 'projects-relay' } })
+  // A later wake names the id alone and keeps the name learned.
+  await $.prompt.submit({ text: wake('chan_A1'), wait: true, origin: { kind: 'projects-relay' } })
+  await $.tool.call(card('Job\n\n✱ One'))
+  await settle()
+  expect(writes(calls).map(w => (w.data as { project?: unknown }).project)).toEqual([
+    { id: 'chan_A1', name: 'Forms & Things' },
+  ])
+})
+
+test('an escaped first wake with escaped quotes still names its project', { options: { livePage: PER_PROJECT } }, async ($, on) => {
+  const calls: McpCall[] = []
+  engine(on)
+  artifacts(on, calls)
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  const quoted = relayedWake('chan_A1', 'Forms &amp;amp; Things').replace(/"/g, '&quot;')
+  await $.prompt.submit({ text: quoted, wait: true, origin: { kind: 'projects-relay' } })
+  await $.tool.call(card('Job\n\n✱ One'))
+  await settle()
+  expect(writes(calls).map(w => (w.data as { project?: unknown }).project)).toEqual([
+    { id: 'chan_A1', name: 'Forms & Things' },
+  ])
+})
+
 test('a thread outside any project writes its page document with no project', { options: { livePage: PAGE_ID } }, async ($, on) => {
   const calls: McpCall[] = []
   engine(on)
