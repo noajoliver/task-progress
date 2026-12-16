@@ -751,8 +751,11 @@ const textOf = (r: { content?: readonly { text?: string }[] }): string =>
 type PageCache = { page?: { link: string; slug: string; sharedLive?: string } }
 
 // A project thread's wake names its project: <project id="chan_…" name="…"
-// type="project">, the name on some wakes only.
-const PROJECT_TAG = /<project\s+id="(chan_[A-Za-z0-9]+)"([^>]*)>/
+// type="project">. Only the first wake, which comes inside the coordinator's
+// relay with its tags escaped (&lt;project id="…" name="…"&gt;), carries the
+// name; later wakes name the id alone. So the tag is read in both forms, its
+// attributes as quoted values, and an escaped tag's values unescaped twice.
+const PROJECT_TAG = /(<|&lt;)project\s+id="(chan_[A-Za-z0-9]+)"((?:\s+[A-Za-z_:-]+="[^"]*")*)/
 const NAME_ATTR = /\sname="([^"]*)"/
 
 // An attribute's text with the entities a wake writes turned back into characters.
@@ -768,8 +771,10 @@ const unescapeAttr = (s: string): string =>
 const projectIn = (text: string): Project | undefined => {
   const at = PROJECT_TAG.exec(text)
   if (at === null) return undefined
-  const name = unescapeAttr(NAME_ATTR.exec(at[2] ?? '')?.[1] ?? '').trim().slice(0, 80)
-  return name === '' ? { id: at[1]! } : { id: at[1]!, name }
+  const raw = NAME_ATTR.exec(at[3] ?? '')?.[1] ?? ''
+  const once = unescapeAttr(raw)
+  const name = (at[1] === '<' ? once : unescapeAttr(once)).trim().slice(0, 80)
+  return name === '' ? { id: at[2]! } : { id: at[2]!, name }
 }
 
 // What a thread knows of its project after one more wake: the first project
