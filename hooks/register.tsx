@@ -1125,6 +1125,16 @@ export async function findBrand($: BrandDollar): Promise<Brand | undefined> {
   return undefined
 }
 
+// The repo folder a stored brand document names, as db_get gives it.
+const storedFrom = (text: string): string | undefined => {
+  const at = /"from"\s*:\s*("(?:[^"\\]|\\.)*")/.exec(text)
+  try {
+    return at === null ? undefined : (JSON.parse(at[1]!) as string)
+  } catch {
+    return undefined
+  }
+}
+
 // A project's brand document on the page: one per project, the last thread's find.
 const brandDocPath = (project: string): string => `brands/${project}`
 
@@ -1136,7 +1146,16 @@ type PageChange =
   | { op: 'set'; data: PageDoc | (Brand & { updatedAt: string }) }
   | { op: 'update'; data: Record<string, unknown> }
 
+// The page link for a project: the option, else the environment variable.
+async function pageLinkOf($: Pick<EngineInterface, 'env'>, option: string, project: string | undefined): Promise<string> {
+  // An environment the host won't read counts as unset.
+  const setting = option !== '' ? option : ((await $.env.get('TASK_PROGRESS_PAGE').catch(() => undefined)) ?? '')
+  return pageFor(setting.trim(), project)
+}
+
 // Writes one update to the live page; answers how it went, in a few words.
+// With `replaces`, a document already stored is written over only where it
+// says yes to that document's text.
 async function writePage(
   $: PageDollar,
   change: PageChange,
@@ -1144,10 +1163,9 @@ async function writePage(
   project: string | undefined,
   cache: PageCache,
   docPath?: string,
+  replaces?: (stored: string) => boolean,
 ): Promise<string> {
-  // An environment the host won't read counts as unset.
-  const setting = option !== '' ? option : ((await $.env.get('TASK_PROGRESS_PAGE').catch(() => undefined)) ?? '')
-  const link = pageFor(setting.trim(), project)
+  const link = await pageLinkOf($, option, project)
   if (link === '') return 'off'
   let server = pickPageServer((await $.tool.list()).map(t => t.name))
   // A deferred server's tools may be missing from the list: ask for it by name.
@@ -1189,6 +1207,8 @@ async function writePage(
   // earlier run's document): read the one stored and write once more.
   if (wrote.isError) {
     const got = await $.mcp.call(server, 'db_get', { slug, path })
+    if (replaces !== undefined && !got.isError && /"exists"\s*:\s*true/.test(textOf(got)) && !replaces(textOf(got)))
+      return `kept: ${path} holds another find`
     wrote = await write(got.isError ? undefined : versionIn(textOf(got)))
   }
   const version = wrote.isError ? undefined : versionIn(textOf(wrote))
@@ -1408,8 +1428,11 @@ export const register: Register = (on, options) => {
   // The live page's writes, in order; its id once looked up; whether it is public.
   let pageWork: Promise<string> = Promise.resolve('off')
   const pageCache: PageCache = {}
-  // The sessions whose repo's logo and color have gone to the page: once each run.
-  const brandQueued = new Set<string>()
+  // Each session's repo logo and color: found once a run (null: none), being
+  // sent, and sent (or kept another thread's).
+  const brandFound = new Map<string, Brand | null>()
+  const brandBusy = new Set<string>()
+  const brandDone = new Map<string, true>()
   // How the last page write went, as said on a call result.
   let reportedOutcome = ''
 
@@ -1632,21 +1655,34 @@ export const register: Register = (on, options) => {
       const work = queuePage(async () =>
         writePage($, { op: 'set', data: await withWait($, session, doc) }, livePageOption, project?.id, pageCache),
       )
-      // The project's logo and color, found once a session, go behind it.
-      if (session !== undefined && project !== undefined && !brandQueued.has(session)) {
-        brandQueued.add(session)
-        void queuePage(async () => {
-          const brand = await findBrand($)
-          if (brand === undefined) return 'no brand'
-          return writePage(
-            $,
-            { op: 'set', data: { ...brand, updatedAt: new Date(now).toISOString() } },
-            livePageOption,
-            project.id,
-            pageCache,
-            brandDocPath(project.id),
+      // The project's logo and color: found once a run, outside the page's
+      // queue, where the thread has a page; written behind the update. A
+      // project's document keeps the first repo folder that wrote it, so threads
+      // in other folders don't take turns over it. A failed write is tried
+      // again at the next update.
+      if (session !== undefined && project !== undefined && !brandBusy.has(session) && brandDone.get(session) !== true) {
+        brandBusy.add(session)
+        void (async () => {
+          if ((await pageLinkOf($, livePageOption, project.id)) === '') return
+          if (!brandFound.has(session)) brandFound.set(session, (await findBrand($).catch(() => undefined)) ?? null)
+          const brand = brandFound.get(session)
+          if (brand === null || brand === undefined) {
+            brandDone.set(session, true)
+            return
+          }
+          const outcome = await queuePage(() =>
+            writePage(
+              $,
+              { op: 'set', data: { ...brand, updatedAt: new Date(now).toISOString() } },
+              livePageOption,
+              project.id,
+              pageCache,
+              brandDocPath(project.id),
+              stored => storedFrom(stored) === undefined || storedFrom(stored) === brand.from,
+            ),
           )
-        })
+          if (outcome.startsWith('written') || outcome.startsWith('kept') || outcome === 'off') brandDone.set(session, true)
+        })().finally(() => brandBusy.delete(session))
       }
       const waited = $.clock.sleep(PAGE_WAIT).then(
         () => `failed: no answer from the artifacts server within ${PAGE_WAIT / 1000} s`,

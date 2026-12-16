@@ -1556,3 +1556,89 @@ test('a thread outside any project sends no logo or color', { options: { livePag
   await settleBrand()
   expect(brandWrites(calls)).toEqual([])
 })
+
+test('with no page for the project, the repo is not read', { options: { livePage: 'chan_Other=other-link' } }, async ($, on) => {
+  const calls: McpCall[] = []
+  const reads: string[] = []
+  engine(on)
+  artifacts(on, calls)
+  on('fs.list', (_, e) => {
+    reads.push(e.path)
+    return { value: [] }
+  })
+  on('fs.stat', (_, e) => {
+    reads.push(e.path)
+    return { deny: 'ENOENT' }
+  })
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await $.prompt.submit({ text: wake('chan_A1'), wait: true, origin: { kind: 'projects-relay' } })
+  await $.tool.call(card('Job\n\n✱ One'))
+  await settleBrand()
+  expect(reads).toEqual([])
+  expect(brandWrites(calls)).toEqual([])
+})
+
+// The artifacts server for the brand's own tests: one version per document,
+// a stored brand document from another folder, and writes refused on demand.
+const brandServer = (on: On, calls: McpCall[], opts: { otherFrom?: string; refuse?: () => boolean } = {}) => {
+  const versions = new Map<string, number>()
+  if (opts.otherFrom !== undefined) versions.set('brands/chan_A1', 1)
+  on('session.id', () => ({ value: 'sess/1' }))
+  on('tool.list', () => ({ value: [DB_WRITE, CHECKLIST].map(name => ({ name, description: '', mcp: true })) }))
+  on('mcp.call', (_, e) => {
+    calls.push({ server: e.server, tool: e.tool, args: e.args })
+    const text = (t: string, isError = false) => ({ value: { content: [{ type: 'text', text: t }], isError } })
+    const path = String(e.args.path ?? (e.args.ops as { path?: string }[] | undefined)?.[0]?.path)
+    if (e.tool === 'db_get') {
+      const v = versions.get(path)
+      if (v === undefined) return text('{"exists":false}')
+      return text(`{"exists":true,"version":${v}}<doc>\n{"from":${JSON.stringify(path.startsWith('brands/') ? opts.otherFrom : '')}}\n</doc>`)
+    }
+    const op = (e.args.ops as { ifVersion?: number }[])[0]!
+    if (path.startsWith('brands/') && opts.refuse?.()) return text('Refused: try later', true)
+    if (op.ifVersion !== versions.get(path)) return text('Refused: the document has changed', true)
+    const next = (versions.get(path) ?? 0) + 1
+    versions.set(path, next)
+    return text(`{"results":[{"version":${next}}]}`)
+  })
+}
+
+test("another folder's find stays on the page: a thread in a second folder keeps it", { options: { livePage: PER_PROJECT } }, async ($, on) => {
+  const calls: McpCall[] = []
+  engine(on)
+  brandServer(on, calls, { otherFrom: 'admin' })
+  repoFolder(on, { 'logo.svg': LOGO_SVG })
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await $.prompt.submit({ text: wake('chan_A1'), wait: true, origin: { kind: 'projects-relay' } })
+  await $.tool.call(card('Job\n\n✱ One'))
+  await settleBrand()
+  // The first try, with no version, is refused; nothing is written over it after.
+  expect(brandWrites(calls)).toHaveLength(1)
+  await $.tool.call(card('Job\n\n✓ One\n✱ Two'))
+  await settleBrand()
+  expect(brandWrites(calls)).toHaveLength(1)
+})
+
+test('a brand write that failed is tried again at the next update', { options: { livePage: PER_PROJECT } }, async ($, on) => {
+  const calls: McpCall[] = []
+  let refuse = true
+  engine(on)
+  brandServer(on, calls, { refuse: () => refuse })
+  repoFolder(on, { 'logo.svg': LOGO_SVG })
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await $.prompt.submit({ text: wake('chan_A1'), wait: true, origin: { kind: 'projects-relay' } })
+  await $.tool.call(card('Job\n\n✱ One'))
+  await settleBrand()
+  const failed = brandWrites(calls).length
+  expect(failed).toBeGreaterThan(0)
+  refuse = false
+  await $.tool.call(card('Job\n\n✓ One\n✱ Two'))
+  await settleBrand()
+  expect(brandWrites(calls).length).toBeGreaterThan(failed)
+  await $.tool.call(card('Job\n\n✓ One\n✓ Two'))
+  await settleBrand()
+  const after = brandWrites(calls).length
+  await $.tool.call(card('Job\n\n✓ One\n✓ Two\n✱ Three'))
+  await settleBrand()
+  expect(brandWrites(calls)).toHaveLength(after)
+})
