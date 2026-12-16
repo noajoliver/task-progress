@@ -233,7 +233,7 @@ const wanted=()=>location.hash.slice(1);
     const key=g?g.key:view.startsWith('p-')?'chan_'+view.slice(2):'';
     const ok=/^chan_[A-Za-z0-9]+$/.test(key);
     if(picking&&picking!==key)picking='';
-    paint(`<div class="top"><h2>${badge(key)}${esc(g?g.name:view==='no-project'?'No project':'This project')}</h2><span class="links">${ok?`<button class="style" data-key="${esc(key)}" aria-expanded="${picking===key}">Icon and color</button>`:''}<a href="#all">All projects</a></span></div>`+(picking===key?picker(key):'')+active.map(x=>card(x.d,x.id)).join('')+(finished?`<h3>Finished last</h3>${card(finished.d,finished.id)}`:''),key);
+    paint(`<div class="top"><h2>${badge(key)}${esc(g?g.name:view==='no-project'?'No project':'This project')}</h2><span class="links">${ok?`<button class="style" data-key="${esc(key)}" aria-expanded="${picking===key}">Icon and color</button>`:''}<a href="#all">All projects</a></span></div>`+(ok&&picking===key?picker(key):'')+active.map(x=>card(x.d,x.id)).join('')+(finished?`<h3>Finished last</h3>${card(finished.d,finished.id)}`:''),key);
   };
   // Every project: its threads still going, each as one line with its bar,
   // and the one that finished last.
