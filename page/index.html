@@ -1,7 +1,7 @@
 <!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Live task progress</title>
-<meta name="claude:search" content="A live progress board for threads across projects: a dashboard of every project with a bar per thread, and a view per project. It shows each step with its state, nested sub-steps and the subagents working on them, with a bar for overall progress, and updates by itself as the work moves. Like a build status page or a departures board.">
+<meta name="claude:search" content="A live progress board for threads across projects: a dashboard of every project with a bar per thread, and a view per project. It shows each step with its state, nested sub-steps and the subagents working on them, with a bar for overall progress, and updates by itself as the work moves. Shared with a team, it can show each member's threads too. Like a build status page or a departures board.">
 <link rel="preconnect" href="https://fonts.googleapis.com"><link href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@112,800&family=Archivo:wght@400;600&display=swap" rel="stylesheet">
 <style>
 :root{color-scheme:light dark;--bg:light-dark(#fff,#0e0e0e);--ink:light-dark(#111,#f2f2f2);--grey:light-dark(#6b6b6b,#8f8f8f);--line:light-dark(#e3e3e3,#2a2a2a);--red:#e4002b;--tile:light-dark(#f4f3f0,#1a1a1a);--warn:light-dark(#8a5a00,#ffc94d)}
@@ -59,6 +59,7 @@ a.tl{display:block;color:inherit;text-decoration:none;padding:6px 8px;margin:0 -
 .wait{border-inline-start:6px solid var(--warn);background:var(--tile);padding:12px 16px;margin:16px 0 0}.wait b{color:var(--warn)}.wait p{margin:4px 0 0}.wait .when{color:var(--grey);font-size:14px}.wait a{color:var(--ink);font-weight:600;margin-inline-end:16px}
 .waits{background:var(--tile);border-inline-start:6px solid var(--warn);padding:16px 20px;margin-bottom:40px}.waits .lbl{color:var(--warn);margin-bottom:8px}.waits ul{list-style:none;margin:0;padding:0}.waits li{display:block;padding:10px 0;border-bottom:1px solid var(--line)}.waits li:last-child{border-bottom:0}.waits .wt{font-weight:600}.waits .wq{display:block;margin-top:2px}.waits .wa{display:flex;flex-wrap:wrap;gap:4px 16px;font-size:14px;margin-top:4px}.waits .wa a{color:var(--ink);font-weight:600}.waits .wa a+a{color:var(--grey);font-weight:400}.waits .when{color:var(--grey)}
 .chip{color:var(--warn);font-weight:600}
+.ppl{margin-bottom:40px}.ppl ul{list-style:none;margin:0;padding:0;display:flex;flex-wrap:wrap;gap:8px 32px}.ppl li{display:block;padding:0;border:0;font-size:14px}.ppl b{font-weight:600}.ppl span{color:var(--grey)}
 .rows{border-top:2px solid var(--ink);margin-bottom:40px}
 details.row{border-bottom:1px solid var(--line)}
 details.row>summary{display:grid;grid-template-columns:5.5em minmax(0,1fr) 1em;gap:16px;align-items:start;padding:16px 0;cursor:pointer;list-style:none}
@@ -102,13 +103,22 @@ const isStale=d=>!isWaiting(d)&&!isDone(d)&&Date.now()-new Date(d.updatedAt).get
 // How long a thread has waited, for the Clear button: one waiting 30 minutes
 // may have ended without a word.
 const waitedLong=d=>isWaiting(d)&&Date.now()-new Date(d.waiting.since||d.updatedAt).getTime()>30*60*1000;
+// On a team page, each member's threads write under their own id
+// (people/<id>/progress/…); a document read from there carries that id as
+// _who. The viewer's own id, whether they can edit the page (null: not
+// told), and the members' names, as the page's user capability gives them.
+let me='',editor=null,owns=null,team=false;const names=new Map();
+// The person a document waits on, where that isn't the viewer: their name.
+// The page's own threads are its owner's, so to anyone else they are too.
+const other=d=>d._who?(d._who!==me?(names.get(d._who)||'Someone'):''):owns===false?"the page's owner":'';
 const WAIT={decision:'Needs your decision',question:'Asked you a question',permission:'Waiting for your permission'};
-const waitLabel=d=>WAIT[d.waiting.kind]||'Waiting on you';
+const waitLabel=d=>other(d)?`Waiting on ${other(d)}`:WAIT[d.waiting.kind]||'Waiting on you';
+const chipText=d=>other(d)?`Waiting on ${esc(other(d))}`:'Waiting on you';
 // The thread in the Projects app, where a wait is answered: its project's id
 // and the thread's own, both as the thread's wakes named them.
 const threadLink=d=>{const k=keyOf(d),t=typeof d.thread==='string'?d.thread:'';return k&&/^cmsg_[A-Za-z0-9]+$/.test(t)?`https://claude.ai/code/project/${k}?thread=${t}`:''};
 // The tab's title counts the threads waiting, so a waiting thread shows from another tab.
-const badgeCount=list=>{const n=list.filter(x=>isWaiting(x.d)).length;return n?`(${n}) `:''};
+const badgeCount=list=>{const n=list.filter(x=>isWaiting(x.d)&&!other(x.d)).length;return n?`(${n}) `:''};
 // Where a thread waits on its person, the link says what it is for.
 const openLink=(d,w='Open thread')=>{const u=threadLink(d);return u?`<a href="${esc(u)}" target="_blank" rel="noopener">${w}</a>`:''};
 const pctOf=d=>Math.max(0,Math.min(100,Number(d.pct)||0));
@@ -122,13 +132,18 @@ const isRefill=d=>d.source==='refresh';
 // One card per thread: where several documents name the same thread (its own
 // and a refresh's, or one per session of it), the newest stands for it. The
 // list comes newest first.
-const oneEach=list=>{const seen=new Set();return list.filter(x=>{const t=threadOf(x.d);if(!t)return true;if(seen.has(t))return false;seen.add(t);return true})};
+const oneEach=list=>{const seen=new Set();return list.filter(x=>{const t=threadOf(x.d);if(!t)return true;const k=(x.d._who||'')+'/'+t;if(seen.has(k))return false;seen.add(k);return true})};
 // When a document was written, for ordering: an unreadable time counts as
 // oldest, and so does a refresh dated ahead of the clock (a guessed time), so
 // it never outranks the thread's own writes. A thread's own time stands as written.
 const at=d=>{const t=Date.parse(d.updatedAt);return !Number.isFinite(t)||isRefill(d)&&t>Date.now()?-Infinity:t};
 const keyOf=d=>{const id=d.project&&typeof d.project.id==='string'?d.project.id:'';return /^chan_[A-Za-z0-9]+$/.test(id)?id:''};
-const viewOf=key=>key?'p-'+key.slice(5):'no-project';
+// On a team page a member's project is keyed <member id>|<project id>, so
+// two members' documents never share a tile, a view, a style or a card, even
+// where one names the other's project or thread. Its view adds the member's id.
+const enc=s=>String(s).replace(/[^A-Za-z0-9]/g,c=>'-'+c.codePointAt(0).toString(16)+'-');
+const viewOf=key=>{const i=key.indexOf('|');if(i<0)return key?'p-'+key.slice(5):'no-project';const c=key.slice(i+1);return (c?'p-'+c.slice(5):'no-project')+'--'+enc(key.slice(0,i))};
+const groupOf=d=>d._who?`${d._who}|${keyOf(d)}`:keyOf(d);
 // A thread's own view: #t- and its document's id, each character but a letter
 // or digit written as -<hex code>-, so two ids never share a view.
 const threadView=id=>'t-'+String(id).replace(/[^A-Za-z0-9]/g,c=>'-'+c.codePointAt(0).toString(16)+'-');
@@ -227,7 +242,7 @@ const COLORS={aqua:'#0e9aa7',blue:'#2f6fe4',green:'#2b9a48',magenta:'#c9348a',or
 let styles=new Map(),saved=new Map(),pending=new Map();
 const restyle=()=>{styles=new Map(saved);for(const[k,p]of pending)styles.set(k,{...saved.get(k),...p.f})};
 // Only names on these lists are used, so a stored value never reaches the markup.
-const styleOf=key=>{const s=key&&styles.get(key)||{};return{icon:Object.hasOwn(ICONS,s.icon)?s.icon:'',color:Object.hasOwn(COLORS,s.color)?s.color:'',name:typeof s.name==='string'?s.name.trim().slice(0,80):'',repoOff:s.repo==='off'}};
+const styleOf=key=>{const s=key&&styles.get(key)||{};return{icon:Object.hasOwn(ICONS,s.icon)?s.icon:'',color:Object.hasOwn(COLORS,s.color)?s.color:'',name:typeof s.name==='string'?s.name.trim().slice(0,80):'',repoOff:s.repo==='off',team:s.team===true}};
 const svg=name=>`<svg viewBox="0 0 256 256" fill="currentColor" aria-hidden="true"><path d="${ICONS[name]}"/></svg>`;
 // A project with no icon set shows the Projects icon in its color; one with neither shows nothing.
 // A project's own logo and color, as a thread found them in its repo: one
@@ -258,7 +273,10 @@ const stepList=d=>`<ol>${(Array.isArray(d.steps)?d.steps:[]).map(s=>{
     return `<li class="${st}${s.agent?' agent':''}" style="padding-inline-start:${pad}px"><span class="m" aria-hidden="true">${s.agent?'⤷':mark[st]}</span><span class="t"><span class="vh">${s.agent?`Subagent, ${stateName[st].toLowerCase()}`:stateName[st]}: </span>${esc(s.label)}${s.note?`<span class="n">${esc(s.note)}</span>`:''}</span></li>`;
   }).join('')}</ol>`;
 // A finished card, or one that stopped, can be cleared from the page.
-const clearBtn=(d,id)=>(isDone(d)&&!isWaiting(d))||isStale(d)||waitedLong(d)?`<button class="clear" data-id="${esc(id)}">Clear</button>`:'';
+// A member clears their own cards; the owner and editors clear any. Where the
+// page isn't told who may, the button shows and a refusal says so.
+const mayClear=d=>editor!==false||!!(d._who&&d._who===me);
+const clearBtn=(d,id)=>mayClear(d)&&((isDone(d)&&!isWaiting(d))||isStale(d)||waitedLong(d))?`<button class="clear" data-id="${esc(id)}">Clear</button>`:'';
 // One thread's full card, in its own view: its title is the page's h1.
 const card=(d,id,tag,h='h2')=>{
   const pct=pctOf(d);
@@ -273,14 +291,14 @@ const card=(d,id,tag,h='h2')=>{
 const groups=docs=>{
   const by=new Map();
   for(const x of docs){
-    const key=keyOf(x.d);
-    if(!by.has(key))by.set(key,{key,name:'',docs:[]});
+    const key=groupOf(x.d),chan=keyOf(x.d);
+    if(!by.has(key))by.set(key,{key,chan,name:'',who:x.d._who||'',docs:[]});
     const g=by.get(key);g.docs.push(x);
     const n=x.d.project&&typeof x.d.project.name==='string'?x.d.project.name.trim():'';
     if(!g.name&&n)g.name=n;
   }
   // A name set on the page wins: a thread may not have learned its project's name.
-  for(const g of by.values()){const n=styleOf(g.key).name;if(n)g.name=n;if(!g.name)g.name=g.key?'Project '+g.key.slice(5,13):'No project';}
+  for(const g of by.values()){const n=styleOf(g.key).name;if(n)g.name=n;if(!g.name)g.name=g.chan?'Project '+g.chan.slice(5,13):'No project';}
   return [...by.values()];
 };
 // The view the link names: a project's own (#p-…, or #no-project), or none.
@@ -300,7 +318,11 @@ const wanted=()=>location.hash.slice(1);
   const picker=key=>{const s=styleOf(key);
     const r=repoBrand(key),off=s.repoOff,what=r.logo&&r.color?'logo and color':r.logo?'logo':'color',where=r.from&&r.from!=='.'?` (${esc(r.from)})`:'';
     const from=!(r.logo||r.color)?'':off?`<p>The ${what} found in the project's repo${where} is turned off; the picks below show. <button class="repo" data-repo="on">Use the repo's</button></p>`:`<p>Using the ${what} found in the project's repo${where}; the picks below show only where it has none. <button class="repo" data-repo="off">Use my picks instead</button></p>`;
-    return `<div class="pick">${from}<form class="nm"><label for="pname">Name</label><input id="pname" maxlength="80" value="${esc(s.name)}" placeholder="As the Projects app names it" autocomplete="off"><button type="submit">Save name</button></form><p>Color</p><div class="sw">${Object.keys(COLORS).map(c=>`<button data-color="${c}" style="--pc:${COLORS[c]}" aria-label="${c}" title="${c}" aria-pressed="${s.color===c}"></button>`).join('')}</div><p>Icon</p><div class="ic">${Object.keys(ICONS).map(n=>`<button data-icon="${n}" aria-label="${n}" title="${n}" aria-pressed="${(s.icon||'')===n}">${svg(n)}</button>`).join('')}</div>${pickNote?`<p class="err" role="status">${esc(pickNote)}</p>`:''}</div>`};
+    // The page's own threads (not a member's on a team page) can be shown on a
+    // team page too: their threads write there once this is switched on.
+    const own=docs.some(x=>!x.d._who&&keyOf(x.d)===key);
+    const tp=!own?'':s.team?`<p>Shown on your team page: threads of this project write their progress there too, from the version of the mod that adds team pages. <button class="repo" data-team="off">Stop showing it</button></p>`:`<p>Not shown on your team page. <button class="repo" data-team="on">Show it on the team page</button></p>`;
+    return `<div class="pick">${from}${tp}<form class="nm"><label for="pname">Name</label><input id="pname" maxlength="80" value="${esc(s.name)}" placeholder="As the Projects app names it" autocomplete="off"><button type="submit">Save name</button></form><p>Color</p><div class="sw">${Object.keys(COLORS).map(c=>`<button data-color="${c}" style="--pc:${COLORS[c]}" aria-label="${c}" title="${c}" aria-pressed="${s.color===c}"></button>`).join('')}</div><p>Icon</p><div class="ic">${Object.keys(ICONS).map(n=>`<button data-icon="${n}" aria-label="${n}" title="${n}" aria-pressed="${(s.icon||'')===n}">${svg(n)}</button>`).join('')}</div>${pickNote?`<p class="err" role="status">${esc(pickNote)}</p>`:''}</div>`};
   // Draw a view, tinted in its project's color, keeping the focus on the
   // button that had it, as a live update redraws the whole view.
   const paint=(html,key)=>{
@@ -316,7 +338,7 @@ const wanted=()=>location.hash.slice(1);
   // One project: a row per thread still going (waiting first, the newest 12),
   // then the one that finished last. A row opens to the thread's steps.
   const row=x=>{const d=x.d,st=isStale(d),w=isWaiting(d),fin=isDone(d)&&!w,{done,total}=steps(d),o=opened.has(x.id)?opened.get(x.id):w;
-    return `<details class="row${st?' stale':''}"${o?' open':''}><summary data-row="${esc(x.id)}"><span class="rp">${pctOf(d)}%</span><span class="rt"><span class="tt"><span>${esc(d.title||'Progress')}</span><span class="tc">${w?'<span class="chip">Waiting on you</span>'+(total?' · ':''):''}${fin?'finished':total?`${done}/${total}`:''}</span></span>${segs(d,!st&&!fin)}${nowLine(d)}</span></summary><div class="rb">${waitBox(d)}${stepList(d)}<p class="rl">${w?'':openLink(d)}<a href="#${threadView(x.id)}">Full view</a>${clearBtn(d,x.id)}</p></div></details>`};
+    return `<details class="row${st?' stale':''}"${o?' open':''}><summary data-row="${esc(x.id)}"><span class="rp">${pctOf(d)}%</span><span class="rt"><span class="tt"><span>${esc(d.title||'Progress')}</span><span class="tc">${w?`<span class="chip">${chipText(d)}</span>`+(total?' · ':''):''}${fin?'finished':total?`${done}/${total}`:''}</span></span>${segs(d,!st&&!fin)}${nowLine(d)}</span></summary><div class="rb">${waitBox(d)}${stepList(d)}<p class="rl">${w?'':openLink(d)}<a href="#${threadView(x.id)}">Full view</a>${clearBtn(d,x.id)}</p></div></details>`};
   const project=(g,view)=>{
     const mine=g?g.docs:[];
     // A thread waiting on its person comes first, finished or not.
@@ -329,7 +351,7 @@ const wanted=()=>location.hash.slice(1);
     const key=g?g.key:view.startsWith('p-')?'chan_'+view.slice(2):'';
     const ok=/^chan_[A-Za-z0-9]+$/.test(key);
     if(picking&&picking!==key)picking='';
-    paint(`<div class="top"><h1>${badge(key)}${esc(g?g.name:view==='no-project'?'No project':'This project')}</h1><span class="links">${ok&&ready?`<button class="style" data-key="${esc(key)}" aria-expanded="${picking===key}">Name, icon and color</button>`:''}<a href="#all">All projects</a></span></div>`+(ok&&picking===key?picker(key):'')+(active.length?`<div class="rows">${active.map(row).join('')}</div>`:'')+(finished?`<p class="lbl">Finished last</p><div class="rows">${row(finished)}</div>`:''),key);
+    paint(`<div class="top"><h1>${badge(key)}${esc(g?g.name:view==='no-project'?'No project':'This project')}</h1><span class="links">${g&&other({_who:g.who})?`<span class="meta">${esc(other({_who:g.who}))}</span>`:''}${ok&&ready&&editor!==false?`<button class="style" data-key="${esc(key)}" aria-expanded="${picking===key}">Name, icon and color</button>`:''}<a href="#all">All projects</a></span></div>`+(ok&&picking===key?picker(key):'')+(active.length?`<div class="rows">${active.map(row).join('')}</div>`:'')+(finished?`<p class="lbl">Finished last</p><div class="rows">${row(finished)}</div>`:''),key);
   };
   // Every project as a tile: a figure for how far its threads still going are,
   // a line with a step-by-step bar for each of them, and the one that
@@ -350,7 +372,7 @@ const wanted=()=>location.hash.slice(1);
     if(!l.length||l.length>24)return `<div class="bar"><div class="fill" style="width:${pctOf(d)}%"></div></div>`;
     return `<div class="segs" aria-hidden="true">${l.map(s=>`<span class="${s.state==='done'||s.state==='stopped'?'on':s.state==='active'&&live?'now':''}"></span>`).join('')}</div>`};
   const line=x=>{const d=x.d,st=isStale(d),fin=isDone(d),{done,total}=steps(d);
-    return `<a class="tl${st?' stale':''}" href="#${threadView(x.id)}"><span class="tt"><span>${esc(d.title||'Progress')}</span><span class="tc">${isWaiting(d)?'<span class="chip">Waiting on you</span> · ':''}${fin?'finished':total?`${done}/${total}`:pctOf(d)+'%'}</span></span>${segs(d,!st&&!fin)}${nowLine(d)}</a>`};
+    return `<a class="tl${st?' stale':''}" href="#${threadView(x.id)}"><span class="tt"><span>${esc(d.title||'Progress')}</span><span class="tc">${isWaiting(d)?`<span class="chip">${chipText(d)}</span> · `:''}${fin?'finished':total?`${done}/${total}`:pctOf(d)+'%'}</span></span>${segs(d,!st&&!fin)}${nowLine(d)}</a>`};
   // Under a thread's bar: what it is doing now (its last step in progress and
   // the agent on it), or, gone quiet, when it last updated.
   const nowLine=d=>{if(isStale(d))return `<small class="tq">Last update ${rel(d.updatedAt)}</small>`;if(isDone(d))return '';
@@ -364,8 +386,15 @@ const wanted=()=>location.hash.slice(1);
     // Every thread waiting on its person, across projects, above the tiles.
     const waiting=docs.filter(x=>isWaiting(x.d));
     const gname=x=>{const g=gs.find(g=>g.docs.includes(x));return g?`${badge(g.key)}${esc(g.name)} · `:''};
-    const waits=waiting.length?`<section class="waits" aria-label="Waiting on you"><h2 class="lbl">Waiting on you · ${waiting.length}</h2><ul>${waiting.map(x=>{const d=x.d;
+    // On a team page a wait may be on someone else, so it says only "waiting".
+    const wl=team?'Waiting':'Waiting on you';
+    const waits=waiting.length?`<section class="waits" aria-label="${wl}"><h2 class="lbl">${wl} · ${waiting.length}</h2><ul>${waiting.map(x=>{const d=x.d;
       return `<li><span class="wt">${gname(x)}${esc(d.title||'Progress')}</span><span class="wq"><b class="chip">${esc(waitLabel(d))}</b>${d.waiting.text?`: ${esc(d.waiting.text)}`:''}</span><span class="wa">${openLink(d,'Answer in thread')}<a href="#${threadView(x.id)}">Progress</a>${d.waiting.since?`<span class="when">asked ${rel(d.waiting.since)}</span>`:''}</span></li>`}).join('')}</ul></section>`:'';
+    // A team page: one line per member, with their threads going and waiting.
+    const people=()=>{const ids=[...new Set(docs.map(x=>x.d._who).filter(Boolean))];
+      const by=id=>docs.filter(x=>x.d._who===id),n=id=>names.get(id)||'Someone';
+      return `<section class="ppl" aria-label="People"><h2 class="lbl">People</h2><ul>${ids.sort((a,b)=>n(a).localeCompare(n(b))).map(id=>{const l=by(id),g=l.filter(x=>!isDone(x.d)&&!isStale(x.d)).length,w=l.filter(x=>isWaiting(x.d)).length;
+        return `<li><b>${esc(n(id))}${id===me?' (you)':''}</b> <span>${plural(g,'thread')} going${w?` · <span class="chip">${w} waiting</span>`:''}</span></li>`}).join('')}</ul></section>`};
     const tile=g=>{
       // A thread waiting on its person stays listed, finished or not.
       const going=g.docs.filter(x=>!isDone(x.d)||isWaiting(x.d));
@@ -378,22 +407,22 @@ const wanted=()=>location.hash.slice(1);
       const a=on.reduce((n,x)=>n+running(x.d),0);
       const sub=on.length?plural(on.length,'thread')+' going'+(a?' · '+plural(a,'agent'):''):going.length?'Gone quiet':'All done';
       const foot=last?`<a class="tf" href="#${threadView(last.id)}">Finished last: ${esc(last.d.title||'Progress')} · ${rel(last.d.updatedAt)}</a>`:`<span class="tf">Updated ${rel(g.docs[0].d.updatedAt)}</span>`;
-      return `<section class="tile${!on.length&&going.length?' quiet':''}"${accent(g.key)}><div class="th"><div class="num">${p}%</div><div><h2><a href="#${viewOf(g.key)}">${badge(g.key)}${esc(g.name)}</a></h2><div class="meta">${sub}</div></div></div>${going.length?`<div class="tls">${going.slice(0,12).map(line).join('')}</div>`:''}${foot}</section>`;
+      return `<section class="tile${!on.length&&going.length?' quiet':''}"${accent(g.key)}><div class="th"><div class="num">${p}%</div><div><h2><a href="#${viewOf(g.key)}">${badge(g.key)}${esc(g.name)}</a></h2><div class="meta">${g.who?esc(names.get(g.who)||'Someone')+' · ':''}${sub}</div></div></div>${going.length?`<div class="tls">${going.slice(0,12).map(line).join('')}</div>`:''}${foot}</section>`;
     };
     // Live projects first, then those gone quiet or done, each newest first.
     const rank=g=>g.docs.some(x=>(!isDone(x.d)||isWaiting(x.d))&&!isStale(x.d))?0:1;
     const stat=(n,w,cls)=>`<div class="stat${cls?' '+cls:''}"><b>${n}</b><span>${w}</span></div>`;
     $('empty').hidden=docs.length>0;
     $('empty').textContent='No progress yet. A thread shows up here at its first checklist update.';
-    paint(docs.length?`<header class="dash"><div><h1>All projects</h1><div class="meta">Updated ${rel(docs[0].d.updatedAt)}</div></div><div class="stats">${waiting.length?stat(waiting.length,'waiting on you','warn'):''}${stat(live.length,`thread${live.length===1?'':'s'} going`)}${stat(agents,`agent${agents===1?'':'s'} running`)}${quiet?stat(quiet,'gone quiet'):''}</div></header>${waits}<div class="tiles">${[...gs].sort((a,b)=>rank(a)-rank(b)).map(tile).join('')}</div>`:'','');
+    paint(docs.length?`<header class="dash"><div><h1>All projects</h1><div class="meta">Updated ${rel(docs[0].d.updatedAt)}</div></div><div class="stats">${waiting.length?stat(waiting.length,team?'waiting':'waiting on you','warn'):''}${stat(live.length,`thread${live.length===1?'':'s'} going`)}${stat(agents,`agent${agents===1?'':'s'} running`)}${quiet?stat(quiet,'gone quiet'):''}</div></header>${waits}${team?people():''}<div class="tiles">${[...gs].sort((a,b)=>rank(a)-rank(b)).map(tile).join('')}</div>`:'','');
   };
   // One thread: its full card, under links to its project and to the dashboard.
   const thread=(gs,view)=>{
     // A link to a document another stands in for opens the one shown for its thread.
     const v=all.find(x=>threadView(x.id)===view);
-    const x=v&&(docs.includes(v)?v:docs.find(y=>threadOf(y.d)===threadOf(v.d)));
+    const x=v&&(docs.includes(v)?v:docs.find(y=>(y.d._who||'')===(v.d._who||'')&&threadOf(y.d)===threadOf(v.d)));
     const g=x&&gs.find(g=>g.docs.includes(x));
-    document.title=`${x&&isWaiting(x.d)?'(1) ':''}${x?x.d.title||'Progress':'Thread'}: live progress`;
+    document.title=`${x?badgeCount([x]):''}${x?x.d.title||'Progress':'Thread'}: live progress`;
     $('empty').hidden=!!x;
     $('empty').textContent='This thread is no longer on the page: it was cleared.';
     paint(`<div class="top">${g?`<a href="#${viewOf(g.key)}">${badge(g.key)}${esc(g.name)}</a>`:'<span></span>'}<a href="#all">All projects</a></div>`+(x?card(x.d,x.id,'','h1'):''),g?g.key:'');
@@ -420,13 +449,13 @@ const wanted=()=>location.hash.slice(1);
     pickNote='';restyle();draw();
     const job=(chain.get(key)||Promise.resolve()).then(async()=>{
       const ref=db.doc('projects/'+key);
-      if(saved.has(key)||made.has(key))await ref.update(change);else{await ref.set({...change});made.add(key);}
+      if(top.has(key)||made.has(key))await ref.update(change);else{await ref.set({...change});made.add(key);}
     });
     chain.set(key,job.catch(()=>{}));
     try{await job;if(pending.get(key)===p&&p.n===mine){pending.delete(key);restyle();draw();}}
     catch(e){
       pending.delete(key);restyle();
-      pickNote=e&&e.code==='invalid_argument'?'Only the owner or an editor can set this project\'s name, icon and color.':'Could not save.';
+      pickNote=e&&e.code==='invalid_argument'?'Only the owner or an editor can change this project\'s settings.':'Could not save.';
       draw();
     }
   };
@@ -444,7 +473,8 @@ const wanted=()=>location.hash.slice(1);
     if(o){picking=picking===o.dataset.key?'':o.dataset.key;pickNote='';draw();return;}
     const p=ev.target.closest('.pick button');
     if(p&&picking){
-      if(p.dataset.repo)save(picking,{repo:p.dataset.repo==='off'?'off':'on'});
+      if(p.dataset.team)save(picking,{team:p.dataset.team==='on'});
+      else if(p.dataset.repo)save(picking,{repo:p.dataset.repo==='off'?'off':'on'});
       else if(p.dataset.icon)save(picking,{icon:p.dataset.icon});
       else if(p.dataset.color)save(picking,{color:p.dataset.color});
       return;
@@ -455,27 +485,64 @@ const wanted=()=>location.hash.slice(1);
     // refreshes first, so a refresh never takes the card's place. A thread's
     // own documents stay unless shown: only the thread itself writes those.
     const x=all.find(x=>x.id===b.dataset.id),t=x?threadOf(x.d):'';
-    const fills=t?all.filter(y=>y!==x&&threadOf(y.d)===t&&isRefill(y.d)).map(y=>y.id):[];
+    const fills=t?all.filter(y=>y!==x&&(y.d._who||'')===(x.d._who||'')&&threadOf(y.d)===t&&isRefill(y.d)).map(y=>y.path):[];
     try{
-      const r=await Promise.allSettled(fills.map(id=>db.doc('progress/'+id).delete()));
+      if(!x)throw new Error('gone');
+      const r=await Promise.allSettled(fills.map(p=>db.doc(p).delete()));
       const no=r.find(r=>r.status==='rejected');if(no)throw no.reason;
-      await db.doc('progress/'+b.dataset.id).delete();
+      await db.doc(x.path).delete();
     }
-    catch(e){b.textContent=e&&e.code==='invalid_argument'?'Only the owner or an editor can clear':'Could not clear';}
+    // A refusal can read as not found, as can a card someone else just cleared.
+    catch(e){b.textContent=e&&e.code==='invalid_argument'?'Only its person, the owner or an editor can clear':e&&/^not[-_]found$/.test(e.code)?'Already cleared, or not yours to clear':'Could not clear';}
   });
   // Cards turn stale by the clock alone, so draw again each minute.
   setInterval(()=>{if(docs.length)draw()},60*1000);
+  // The page's own documents, and on a team page each member's, by member id
+  // ('' for the page's own). A member's styles and brands are keyed to that
+  // member's projects only, so no one restyles another's tile.
+  const parts=new Map(),pStyles=new Map(),pBrands=new Map();let ownBrands=new Map();
+  const merge=()=>{
+    all=[...parts.values()].flat().sort((a,b)=>at(b.d)-at(a.d));
+    docs=oneEach(all);team=owns===false||docs.some(x=>x.d._who);
+    const theirs=m=>[...m].flatMap(([id,s])=>[...s].map(([k,v])=>[`${id}|${k}`,v]));
+    saved=new Map([...theirs(pStyles),...top]);restyle();
+    brands=new Map([...theirs(pBrands),...ownBrands]);
+    draw();
+  };
+  let top=new Map();
   db.collection('progress').onSnapshot(snap=>{
     clearTimeout(t);loaded=true;
-    all=snap.docs.map(x=>({id:x.id,d:x.data()||{}})).sort((a,b)=>at(b.d)-at(a.d));
-    docs=oneEach(all);
-    draw();
+    parts.set('',snap.docs.map(x=>({id:x.id,path:'progress/'+x.id,d:{...(x.data()||{}),_who:''}})));
+    merge();
   },()=>{clearTimeout(t);$('empty').textContent='Could not read progress.'});
+  // Who is viewing, whether they may edit, and the members' names. A page
+  // without the user capability draws as before.
+  let user=null;
+  const named=async()=>{if(!user)return;const ids=[...pStyles.keys()];if(!ids.length)return;
+    try{const ps=await user.profiles(ids);for(const id of ids)names.set(id,ps&&ps[id]&&ps[id].name||'');draw()}catch(e){}};
+  Promise.resolve().then(()=>claude.use('user')).then(async u=>{if(!u)return;user=u;
+    try{me=await u.id()||''}catch(e){}
+    try{editor=await u.canEdit()}catch(e){editor=null}
+    try{owns=await u.isOwner()}catch(e){owns=null}
+    named();merge();
+  },()=>{});
+  // A team page: each member's own progress, styles and brands, under people/<id>.
+  const subs=new Map();
+  const quit=fs=>fs.forEach(f=>{if(typeof f==='function')try{f()}catch(e){}});
+  db.collection('people').onSnapshot(snap=>{
+    const ids=new Set(snap.docs.map(x=>x.id).filter(id=>/^[A-Za-z0-9_-]{1,128}$/.test(id)));
+    for(const[id,fs]of subs)if(!ids.has(id)){quit(fs);subs.delete(id);parts.delete(id);pStyles.delete(id);pBrands.delete(id);}
+    for(const id of ids)if(!subs.has(id)){pStyles.set(id,new Map());pBrands.set(id,new Map());subs.set(id,[
+      db.collection(`people/${id}/progress`).onSnapshot(s=>{parts.set(id,s.docs.map(x=>({id:id+'/'+x.id,path:`people/${id}/progress/${x.id}`,d:{...(x.data()||{}),_who:id}})));merge()},()=>{}),
+      db.collection(`people/${id}/projects`).onSnapshot(s=>{pStyles.set(id,new Map(s.docs.map(x=>[x.id,x.data()||{}])));merge()},()=>{}),
+      db.collection(`people/${id}/brands`).onSnapshot(s=>{pBrands.set(id,new Map(s.docs.map(x=>[x.id,x.data()||{}])));merge()},()=>{})]);}
+    named();merge();
+  },()=>{});
   // Each project's own logo and color, from its repo.
-  db.collection('brands').onSnapshot(snap=>{brands=new Map(snap.docs.map(x=>[x.id,x.data()||{}]));draw()},()=>{});
+  db.collection('brands').onSnapshot(snap=>{ownBrands=new Map(snap.docs.map(x=>[x.id,x.data()||{}]));merge()},()=>{});
   // Each project's icon and color; the page draws without them until they arrive.
   db.collection('projects').onSnapshot(snap=>{
-    saved=new Map(snap.docs.map(x=>[x.id,x.data()||{}]));restyle();
+    top=new Map(snap.docs.map(x=>[x.id,x.data()||{}]));merge();
     // Picks open only once the store has answered, so none starts from an empty view.
     if(!(snap.metadata&&snap.metadata.fromCache))ready=true;
     draw();
