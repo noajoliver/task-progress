@@ -19,7 +19,7 @@ The mod is one hooks module, `hooks/register.tsx`, shipped as readable TypeScrip
 
 **Reads**
 - The session's task list and subagents, from the task tools (`TaskCreate`, `TaskUpdate`, `TodoWrite`), subagent starts and reports, and the name of each tool call, for the activity line.
-- In a project thread, the text of each checklist update and whether the thread is waiting on you.
+- In a project thread, the text of each checklist update, and of its decision cards and replies, to tell whether the thread is waiting on you.
 - The `TASK_PROGRESS_PAGE` environment variable.
 - Only when a live page is set: files in the session's working folder, to find the repo's logo (an SVG or PNG of 24 KB or less) and brand colour (from stylesheets or a web manifest). It reads no file that is a link or lies outside that folder.
 
