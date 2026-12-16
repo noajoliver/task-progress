@@ -2,7 +2,7 @@
 description: With the mod's nudge, Claude plans multi-step work as a task list and keeps it true as it goes.
 tags: [nudge]
 runs: 2
-max_turns: 30
+max_turns: 60
 allowed_tools: [Read, Glob, Grep, TaskCreate, TaskUpdate, TaskList, TaskGet]
 ---
 
