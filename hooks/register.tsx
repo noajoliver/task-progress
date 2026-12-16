@@ -1031,29 +1031,8 @@ export type Brand = { logo?: string; color?: string; from: string }
 
 // Where a repo usually keeps its logo or favicon, most specific first. Only
 // SVG and PNG: the page shows them in an <img>, where an SVG runs no script.
-export const LOGO_PATHS = [
-  'logo.svg', 'logo.png',
-  'assets/logo.svg', 'assets/logo.png', 'images/logo.svg', 'images/logo.png',
-  'public/logo.svg', 'public/logo.png', 'static/logo.svg', 'static/logo.png',
-  'src/assets/logo.svg', 'src/assets/logo.png', 'docs/logo.svg', 'docs/logo.png',
-  '.github/logo.svg', '.github/logo.png',
-  'src/app/icon.svg', 'src/app/icon.png', 'app/icon.svg', 'app/icon.png',
-  'public/favicon.svg', 'public/favicon.png', 'static/favicon.svg', 'static/favicon.png',
-  'favicon.svg', 'favicon.png', 'public/apple-touch-icon.png', 'public/icon.svg', 'public/icon.png',
-]
 // A logo larger than this is left out: it rides in one page document.
 export const LOGO_MAX = 24 * 1024
-// Where a web app names its theme color.
-const MANIFEST_PATHS = [
-  'public/manifest.json', 'public/site.webmanifest', 'public/manifest.webmanifest',
-  'static/manifest.json', 'static/site.webmanifest', 'manifest.json', 'site.webmanifest',
-]
-// Stylesheets that commonly hold a brand color variable.
-const STYLE_PATHS = [
-  'src/app/globals.css', 'app/globals.css', 'src/styles/globals.css', 'styles/globals.css',
-  'src/index.css', 'src/styles.css', 'src/App.css', 'src/styles/tokens.css', 'styles/tokens.css',
-  'src/theme.css', 'src/app.css', 'public/styles.css', 'style.css', 'styles.css',
-]
 const STYLE_MAX = 256 * 1024
 
 // A color as #rrggbb, from #rgb or #rrggbb; anything else is no color.
@@ -1130,8 +1109,35 @@ export const styleColor = (css: string): string | undefined => {
   return undefined
 }
 
+// The brand color a page's own <style> elements name, read as one stylesheet:
+// those for every medium only, so a dark or print theme's block is no default.
+export const pageStyleColor = (html: string): string | undefined => {
+  const css: string[] = []
+  for (const m of html.replace(/<!--[\s\S]*?-->/g, '').matchAll(/<style\b([^>]*)>([\s\S]*?)<\/style\s*>/gi)) {
+    const media = /\smedia\s*=\s*["']?([^"'>]*)/i.exec(m[1]!)?.[1]?.trim().toLowerCase() ?? ''
+    if (media === '' || media === 'all' || media === 'screen') css.push(m[2]!)
+  }
+  return css.length === 0 ? undefined : styleColor(css.join('\n'))
+}
+
+// The icons a page links to (<link rel="icon" href="…">, apple-touch-icon
+// too), as paths beside the page: a local SVG or PNG only, never a URL, an
+// absolute path or one that climbs out with "..".
+export const pageIcons = (html: string): string[] => {
+  const out: string[] = []
+  for (const m of html.replace(/<!--[\s\S]*?-->/g, '').matchAll(/<link\b[^>]*>/gi)) {
+    const tag = m[0]
+    const rel = /\srel\s*=\s*["']?([^"'>]*)/i.exec(tag)?.[1]?.toLowerCase() ?? ''
+    if (!/(^|\s)(icon|apple-touch-icon)(\s|$)/.test(rel)) continue
+    const href = (/\shref\s*=\s*["']([^"']*)["']/i.exec(tag)?.[1] ?? '').replace(/^\.\//, '').replace(/[?#].*$/, '')
+    if (!/^[A-Za-z0-9_][A-Za-z0-9_./-]*\.(svg|png)$/i.test(href) || href.split('/').includes('..')) continue
+    out.push(href)
+  }
+  return [...new Set(out)].slice(0, 8)
+}
+
 // What finding a brand reads of the file system.
-type BrandDollar = Pick<EngineInterface, 'fs'>
+type BrandDollar = Pick<EngineInterface, 'fs' | 'env'>
 
 // The thread's folder as it really is, for keeping reads inside it.
 async function homeOf($: BrandDollar): Promise<string | undefined> {
@@ -1155,7 +1161,7 @@ const PNG_SIGNATURE = 'iVBORw0KGgo'
 async function logoOf($: BrandDollar, path: string): Promise<string | undefined> {
   if (!(await isFile($, path, LOGO_MAX))) return undefined
   const { base64 } = await $.fs.read(path, { as: 'bytes' })
-  if (path.endsWith('.png'))
+  if (/\.png$/i.test(path))
     return base64.startsWith(PNG_SIGNATURE) ? `data:image/png;base64,${base64}` : undefined
   const text = await $.fs.read(path)
   return /<svg[\s>]/i.test(text) ? `data:image/svg+xml;base64,${base64}` : undefined
@@ -1164,42 +1170,163 @@ async function logoOf($: BrandDollar, path: string): Promise<string | undefined>
 // A path in a folder, with no ./ before one in the thread's own.
 const joinPath = (root: string, path: string): string => (root === '.' ? path : `${root}/${path}`)
 
-// The stylesheets of an app folder: the usual ones, then any other directly in
-// src/ or src/styles/, by name.
-async function stylesOf($: BrandDollar, root: string): Promise<string[]> {
-  const more: string[] = []
-  for (const dir of ['src', 'src/styles']) {
-    const entries = await $.fs.list(joinPath(root, dir)).catch(() => [])
-    more.push(...entries.filter(e => e.kind === 'file' && e.name.endsWith('.css')).map(e => `${dir}/${e.name}`).sort())
-  }
-  return [...new Set([...STYLE_PATHS, ...more])].slice(0, 40)
-}
+// Folders a search never enters: built output, dependencies, tests and their
+// fixtures, and hidden ones (but .github).
+const SKIP_DIRS = new Set([
+  'node_modules', 'bower_components', 'vendor', 'dist', 'build', 'out', 'target', 'coverage', 'tmp',
+  'test', 'tests', '__tests__', 'spec', 'fixtures', '__fixtures__', 'e2e', '__snapshots__', 'examples',
+  'venv', 'site-packages', '__pycache__', 'Pods', 'DerivedData', 'third_party', 'third-party', 'external', 'deps',
+  // Other companies' logos, kept for a list of them.
+  'integrations', 'partners', 'providers', 'sponsors', 'customers', 'clients',
+])
+// Folders of a docs site, a demo or a playground: their theme is seldom the
+// app's, so a file there counts as this many folders deeper.
+const SIDE_DIRS = /^(docs?|website|storybook|storybook-static|_site|demos?|playground|sandbox|stories)$/i
+const SIDE_DEPTH = 3
+// How far a search goes: folders deep, folders read, files kept (only those
+// that can hold a logo or a color count).
+const WALK_DEPTH = 5
+const WALK_DIRS = 300
+const WALK_FILES = 4000
+// Only a file that can be a logo, a stylesheet, a page or a manifest is kept
+// and counted, so a large set of UI icons doesn't use up the search.
+const isCandidate = (name: string): boolean =>
+  /\.(css|scss|html?|webmanifest)$|^manifest\.json$/i.test(name) || logoKind(name) !== undefined
 
-// An app's brand color: a stylesheet's --brand, --primary or --accent (the
-// first one set, the app's default theme), else its manifest's theme_color,
-// which is often the toolbar's ground rather than the brand.
-async function colorIn($: BrandDollar, root: string): Promise<string | undefined> {
-  for (const p of await stylesOf($, root)) {
-    const path = joinPath(root, p)
-    if (!(await isFile($, path, STYLE_MAX))) continue
-    const c = styleColor(await $.fs.read(path))
-    if (c !== undefined) return c
-  }
-  for (const p of MANIFEST_PATHS) {
-    const path = joinPath(root, p)
-    if (!(await isFile($, path, STYLE_MAX))) continue
-    try {
-      const c = hexColor((JSON.parse(await $.fs.read(path)) as { theme_color?: unknown }).theme_color)
-      if (c !== undefined && colorShows(c)) return c
-    } catch {
-      // Not JSON: no color here.
+// A repo's files that can hold a logo or a color, folder by folder, shallow
+// ones first, each folder's by name: paths from the thread's folder, with
+// their depth below the repo (a docs or demo folder's counting deeper). A folder that is a repo of its own (a submodule,
+// a nested clone) is another project's, and is left out.
+async function walk($: BrandDollar, repo: string): Promise<{ path: string; name: string; depth: number }[]> {
+  const files: { path: string; name: string; depth: number }[] = []
+  // depth: folders below the repo; rank: that, with a side folder's extra.
+  const queue: { dir: string; depth: number; rank: number }[] = [{ dir: repo, depth: 0, rank: 0 }]
+  for (let read = 0; queue.length > 0 && read < WALK_DIRS && files.length < WALK_FILES; read++) {
+    const { dir, depth, rank } = queue.shift()!
+    const entries = [...(await $.fs.list(dir).catch(() => []))].sort((x, y) => (x.name < y.name ? -1 : x.name > y.name ? 1 : 0))
+    if (depth > 0 && entries.some(e => e.name === '.git')) continue
+    for (const e of entries) {
+      if (e.isLink) continue
+      if (e.kind === 'file' && isCandidate(e.name)) files.push({ path: joinPath(dir, e.name), name: e.name, depth: rank })
+      else if (e.kind === 'dir' && depth + 1 <= WALK_DEPTH && !SKIP_DIRS.has(e.name) && (!e.name.startsWith('.') || e.name === '.github'))
+        queue.push({ dir: joinPath(dir, e.name), depth: depth + 1, rank: rank + 1 + (SIDE_DIRS.test(e.name) ? SIDE_DEPTH : 0) })
     }
   }
-  return undefined
+  return files.slice(0, WALK_FILES)
 }
 
-// Where a repo keeps a web app of its own, besides its top folder.
-const APP_DIRS = ['web', 'frontend', 'client', 'site', 'www', 'ui', 'app']
+// What a file's name says it is: 0 a logo (logo as a word of its name), 1 a
+// brand mark, 2 an app or site icon (icon, favicon, app-icon or
+// apple-touch-icon, a size after it at most); undefined for any other, such as
+// a UI icon (logout.svg, icon-close.svg) or another company's sign-in logo.
+// Within a kind the plain name comes first, and a variant for another ground
+// (logo-white, logo-dark, logo-mono) after the rest.
+const OTHERS = /(^|[-_.])(google|github|gitlab|facebook|twitter|linkedin|microsoft|apple(?!-touch-icon)|slack|discord|stripe|paypal|jira|atlassian)([-_.]|$)/
+const VARIANT = /(^|[-_.])(white|dark|light|inverse|inverted|mono|monochrome|black|negative|reversed|alt|outline)([-_.]|$)/
+const VARIANT_LAST = 100
+export const logoKind = (name: string): number | undefined => {
+  const m = /^(.*)\.(svg|png)$/i.exec(name)
+  if (m === null) return undefined
+  const base = m[1]!.toLowerCase()
+  if (OTHERS.test(base)) return undefined
+  const kind = /(^|[-_.])logos?([-_.]|$)/.test(base) ? 0
+    : /(^|[-_.])(brand|brandmark|logomark|wordmark)([-_.]|$)/.test(base) ? 1
+    : /^(favicon|apple-touch-icon|app-?icon|icon)([-_.]?\d+(x\d+)?)?$/.test(base) ? 2
+    : undefined
+  if (kind === undefined) return undefined
+  const plain = /^(logo|brand|favicon|icon)$/.test(base)
+  // A variant comes after every other of its kind, however deep.
+  return kind + (plain ? 0 : 0.25) + (VARIANT.test(base) ? VARIANT_LAST : 0)
+}
+
+// A name for another theme (dark, light, print, high contrast) comes last.
+const styleRank = (name: string): number =>
+  /(^|[-_.])(dark|light|night|print|contrast|hc)([-_.]|$)/i.test(name) ? 4
+    : /^_?(globals?|tokens?|theme|variables|vars|colou?rs|brand)\b/i.test(name) ? 0
+    : /^_?(index|app|main|styles?|site|base)\b/i.test(name) ? 1
+    : 2
+
+const isManifest = (name: string): boolean => /\.webmanifest$/i.test(name) || /^manifest\.json$/i.test(name)
+
+// The color one file names, by its kind; a read that fails names none.
+async function colorOf($: BrandDollar, path: string, kind: 'css' | 'html' | 'manifest'): Promise<string | undefined> {
+  if (!(await isFile($, path, STYLE_MAX).catch(() => false))) return undefined
+  const text = await $.fs.read(path).catch(() => '')
+  // SCSS and LESS comment a line with //, which a URL's :// is not.
+  // Block comments go first, so a // inside one doesn't cut its end away.
+  if (kind === 'css')
+    return styleColor(/\.(scss|less)$/i.test(path) ? text.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:"'(])\/\/[^\n]*/g, '$1') : text)
+  if (kind === 'html') return pageStyleColor(text)
+  try {
+    const c = hexColor((JSON.parse(text) as { theme_color?: unknown }).theme_color)
+    return c !== undefined && colorShows(c) ? c : undefined
+  } catch {
+    return undefined
+  }
+}
+
+// A repo's logo and brand color, each the best its files offer, wherever they
+// keep them: the logo a file named for it (logo, then brand or mark, then an
+// app icon; SVG before PNG; shallow before deep), else an icon one of its pages
+// links to; the color a stylesheet's or a page's own <style>'s default theme
+// (shallow first, a theme-named stylesheet first among them), else a web
+// manifest's theme_color, which is often the toolbar's ground.
+async function brandIn($: BrandDollar, repo: string): Promise<{ logo?: string; color?: string; score: number }> {
+  const files = await walk($, repo)
+  let logo: string | undefined
+  let logoScore = 0
+  // A weaker kind of name counts as a folder deeper: a favicon at the top
+  // beats a logo three folders down.
+  const logos = files
+    .map(f => ({ f, kind: logoKind(f.name) }))
+    .filter((x): x is { f: (typeof files)[number]; kind: number } => x.kind !== undefined)
+    .sort((x, y) => x.f.depth + x.kind - (y.f.depth + y.kind) || Number(/\.png$/i.test(x.f.name)) - Number(/\.png$/i.test(y.f.name)) || x.kind - y.kind)
+    .slice(0, 30)
+  for (const { f, kind } of logos) {
+    logo = await logoOf($, f.path).catch(() => undefined)
+    if (logo !== undefined) {
+      logoScore = 3 - Math.floor(kind % VARIANT_LAST)
+      break
+    }
+  }
+  const pages = files.filter(f => /\.html?$/i.test(f.name)).sort((x, y) => x.depth - y.depth || Number(y.name === 'index.html') - Number(x.name === 'index.html')).slice(0, 10)
+  for (const page of logo === undefined ? pages : []) {
+    if (!(await isFile($, page.path, STYLE_MAX).catch(() => false))) continue
+    const dir = page.path.includes('/') ? page.path.slice(0, page.path.lastIndexOf('/')) : '.'
+    for (const icon of pageIcons(await $.fs.read(page.path).catch(() => ''))) {
+      logo = await logoOf($, joinPath(dir, icon)).catch(() => undefined)
+      if (logo !== undefined) break
+    }
+    if (logo !== undefined) {
+      logoScore = 1
+      break
+    }
+  }
+  const styles = [
+    ...files.filter(f => /\.(css|scss)$/i.test(f.name)).map(f => ({ f, kind: 'css' as const, rank: styleRank(f.name) })),
+    ...pages.map(f => ({ f, kind: 'html' as const, rank: 3 })),
+  ]
+    // A theme-named stylesheet outweighs one folder's depth.
+    .sort((x, y) => (x.rank === 4 ? 1 : 0) - (y.rank === 4 ? 1 : 0) || x.f.depth + x.rank * 0.6 - (y.f.depth + y.rank * 0.6))
+    .slice(0, 40)
+  let color: string | undefined
+  let colorScore = 0
+  for (const { f, kind } of styles) {
+    color = await colorOf($, f.path, kind)
+    if (color !== undefined) {
+      colorScore = kind === 'css' ? 2 : 1.5
+      break
+    }
+  }
+  for (const f of color === undefined ? files.filter(f => isManifest(f.name)).slice(0, 10) : []) {
+    color = await colorOf($, f.path, 'manifest')
+    if (color !== undefined) {
+      colorScore = 1
+      break
+    }
+  }
+  return { ...(logo === undefined ? {} : { logo }), ...(color === undefined ? {} : { color }), score: logoScore + colorScore }
+}
 
 // The repos a thread works in: its folder, then each folder in it that is a
 // git repo (a cloud thread clones its repos side by side), by name.
@@ -1215,32 +1342,57 @@ async function reposOf($: BrandDollar): Promise<string[]> {
   return ['.', ...repos]
 }
 
-// The first repo that has a logo or a color gives both: from its top folder,
-// else from the first of its app folders that has one. Each from one folder.
+// The repo the thread's folder is or sits in (a thread started in a
+// monorepo's app folder): its own .git, or one in a folder above it, a few
+// levels up but never the user's home folder or one above it, so a dotfiles
+// repo in the home folder doesn't make a folder of personal files a repo.
+// Only the existence of .git is asked; nothing above is read. Answers the
+// path from that repo's folder down to the thread's, its first part the repo's
+// name, or undefined where there is none.
+async function repoAbove($: BrandDollar, home: string): Promise<string | undefined> {
+  const parts = home.split('/').filter(x => x !== '')
+  const user = ((await $.env.get('HOME').catch(() => undefined)) ?? (await $.env.get('USERPROFILE').catch(() => undefined)) ?? '')
+    .replace(/\\/g, '/').replace(/\/$/, '').toLowerCase()
+  for (let up = 0; up <= 6 && up < parts.length; up++) {
+    const at = parts.slice(0, parts.length - up)
+    const path = (home.startsWith('/') ? '/' : '') + at.join('/')
+    const low = path.toLowerCase()
+    if (user !== '' && (low === user || user.startsWith(low + '/'))) return undefined
+    if (await $.fs.exists(`${'../'.repeat(up)}.git`).catch(() => false)) return parts.slice(parts.length - up - 1).join('/')
+  }
+  return undefined
+}
+
+// The repo with the strongest find gives its logo and color, each searched
+// for through the whole repo: a logo-named file and a stylesheet's color
+// count for more than an icon, a page's own <style> or a manifest, so a
+// backend repo's docs favicon doesn't stand in for the app's brand. Ties go
+// to the first by name. Only git repos are searched: the thread's folder where
+// it is one or sits inside one, and each repo in it; a plain folder of
+// personal files never is.
 export async function findBrand($: BrandDollar): Promise<Brand | undefined> {
   // A repo is named by its own folder's name, the thread's folder too, so two
   // threads in the same repo agree and two in different repos don't.
   const home = (await homeOf($))?.replace(/\\/g, '/').replace(/\/$/, '') ?? ''
   const homeName = home.slice(home.lastIndexOf('/') + 1) || '.'
-  // A folder inside the thread's own repo is named under that repo's name.
-  const named = (repo: string, root: string): string => (repo !== '.' ? root : root === '.' ? homeName : `${homeName}/${root}`)
+  // Inside a repo, the thread's folder is named from that repo down (acme/apps/web).
+  const ownRepo = await repoAbove($, home)
+  let best: { from: string; logo?: string; color?: string; score: number } | undefined
   for (const repo of await reposOf($)) {
-    for (const root of [repo, ...APP_DIRS.map(d => joinPath(repo, d))]) {
-      if (root !== repo && !(await $.fs.exists(root).catch(() => false))) continue
-      let logo: string | undefined
-      for (const p of LOGO_PATHS) {
-        logo = await logoOf($, joinPath(root, p)).catch(() => undefined)
-        if (logo !== undefined) break
-      }
-      const color = await colorIn($, root).catch(() => undefined)
-      if (logo !== undefined || color !== undefined)
-        return { from: named(repo, root), ...(color === undefined ? {} : { color }), ...(logo === undefined ? {} : { logo }) }
-    }
+    if (repo === '.' && ownRepo === undefined) continue
+    const found = await brandIn($, repo)
+    if (found.score > 0 && (best === undefined || found.score > best.score)) best = { from: repo === '.' ? (ownRepo ?? homeName) : repo, ...found }
   }
-  return undefined
+  if (best === undefined) return undefined
+  const { score: _, ...brand } = best
+  return brand
 }
 
 // The repo folder a stored brand document names, as db_get gives it.
+// Two finds come from the same repo where their names start alike: a find
+// from before 0.3.19 names the repo's app folder (shop/web), and is replaced.
+const sameRepo = (a: string | undefined, b: string): boolean => a !== undefined && a.split('/')[0] === b.split('/')[0]
+
 const storedFrom = (text: string): string | undefined => {
   const at = /"from"\s*:\s*("(?:[^"\\]|\\.)*")/.exec(text)
   try {
@@ -1814,6 +1966,10 @@ export const register: Register = (on, options) => {
         void (async () => {
           if ((await pageLinkOf($, livePageOption, project.id)) === '') return
           if (!brandFound.has(session)) brandFound.set(session, (await findBrand($).catch(() => undefined)) ?? null)
+          // A find an earlier build made in this thread's own folder, which a
+          // search no longer takes where it is no repo, is replaced too.
+          const own = (await homeOf($).catch(() => undefined))?.replace(/\\/g, '/').replace(/\/$/, '') ?? ''
+          const ownFolder = own.slice(own.lastIndexOf('/') + 1) || '.'
           const brand = brandFound.get(session)
           if (brand === null || brand === undefined) {
             brandDone.set(session, true)
@@ -1828,7 +1984,7 @@ export const register: Register = (on, options) => {
               pageCache,
               brandDocPath(project.id),
               // A stored find whose folder can't be read is kept too.
-              stored => storedFrom(stored) === brand.from,
+              stored => sameRepo(storedFrom(stored), brand.from) || sameRepo(storedFrom(stored), ownFolder),
             ),
           )
           if (outcome.startsWith('written') || outcome.startsWith('kept') || outcome === 'off') brandDone.set(session, true)
