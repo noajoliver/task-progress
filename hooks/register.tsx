@@ -2138,20 +2138,35 @@ const USAGE = 'Usage: /task-progress [open | close | clear]'
 
 // The pane opens the first time its session has something to show (a task, a
 // checklist step or a subagent), so a session that plans nothing, such as a
-// project's coordinator, gets no empty pane.
-async function openOnWork($: Pick<EngineInterface, 'ui' | 'state'>, pane: { opened: boolean }): Promise<void> {
-  if (pane.opened) return
+// project's coordinator, gets no empty pane. Each session's pane opens once.
+type PaneState = { auto: boolean; opened: Set<string> }
+
+async function openOnWork($: Pick<EngineInterface, 'ui' | 'state' | 'session'>, pane: PaneState): Promise<void> {
+  if (!pane.auto) return
+  const session = (await $.session.id().catch(() => undefined)) ?? ''
+  if (pane.opened.has(session)) return
   const m = await read($, model)
   if (m.tasks.length === 0 && m.agents.length === 0) return
-  pane.opened = true
+  pane.opened.add(session)
   await $.ui.open({ id: PANE, title: TITLE }).catch(() => undefined)
+}
+
+// Every change to the tree goes through here, so whatever first gives a
+// session something to show opens its pane.
+async function updateModel(
+  $: Pick<EngineInterface, 'ui' | 'state' | 'session'>,
+  pane: PaneState,
+  fn: (m: Model) => Model,
+): Promise<void> {
+  await update($, model, fn)
+  await openOnWork($, pane).catch(() => undefined)
 }
 
 export const register: Register = (on, options) => {
   const flag = (name: string, fallback: boolean): boolean =>
     typeof options[name] === 'boolean' ? (options[name] as boolean) : fallback
   const autoOpen = flag('autoOpen', true)
-  const pane = { opened: !autoOpen }
+  const pane: PaneState = { auto: autoOpen, opened: new Set() }
   const nudge = flag('nudge', true)
   const band = flag('band', true)
   const activity = flag('activity', true)
@@ -2282,7 +2297,7 @@ export const register: Register = (on, options) => {
       description: 'Open the Progress pane; "clear" forgets the tree, "close" closes the pane',
     })
     // A reload with work already kept opens the pane at once.
-    if (autoOpen) await openOnWork($, pane).catch(() => undefined)
+    await openOnWork($, pane).catch(() => undefined)
 
     return next(e)
   })
@@ -2447,8 +2462,7 @@ export const register: Register = (on, options) => {
     const ran = await next(rewritten)
     if (ran.deny !== undefined || ran.isError === true) return ran
     try {
-      await update($, model, m => applyChecklist(m, applied.state, loop, list, now).m)
-      await openOnWork($, pane).catch(() => undefined)
+      await updateModel($, pane, m => applyChecklist(m, applied.state, loop, list, now).m)
       await update($, checklist, s => ({ ...s, [loop]: applied.state }))
     } catch {
       // The card went out; the mirror catches up at the next update.
@@ -2587,8 +2601,7 @@ export const register: Register = (on, options) => {
       weight: weightOf(meta),
       createdAt: now,
     }
-    await update($, model, m => upsertTask(m, node))
-    await openOnWork($, pane).catch(() => undefined)
+    await updateModel($, pane, m => upsertTask(m, node))
 
     return ran
   }).catch(($, e, next) => next(e))
@@ -2605,7 +2618,7 @@ export const register: Register = (on, options) => {
       status: statusOf(e.status),
       meta: metaOf(e),
     }
-    await update($, model, m => applyUpdate(m, e.taskId, loop, change, now))
+    await updateModel($, pane, m => applyUpdate(m, e.taskId, loop, change, now))
 
     return ran
   }).catch(($, e, next) => next(e))
@@ -2615,8 +2628,7 @@ export const register: Register = (on, options) => {
     if (e.tool !== 'TodoWrite' || ran.deny !== undefined) return ran
     const loop = e.agentId ?? MAIN
     const now = await $.clock.now()
-    await update($, model, m => applyTodos(m, loop, e.todos, now))
-    await openOnWork($, pane).catch(() => undefined)
+    await updateModel($, pane, m => applyTodos(m, loop, e.todos, now))
 
     return ran
   }).catch(($, e, next) => next(e))
@@ -2627,7 +2639,7 @@ export const register: Register = (on, options) => {
     const id = ran.agentId
     const spawner = e.parentAgentId ?? MAIN
     const now = await $.clock.now()
-    await update($, model, m =>
+    await updateModel($, pane, m =>
       upsertAgent(m, {
         id,
         description: e.description || e.subagentType,
@@ -2638,7 +2650,6 @@ export const register: Register = (on, options) => {
         startedAt: now,
       }),
     )
-    await openOnWork($, pane).catch(() => undefined)
 
     return ran
   }).catch(($, e, next) => next(e))
@@ -2647,7 +2658,7 @@ export const register: Register = (on, options) => {
     const now = await $.clock.now()
     // An agent spawned before the mod loaded is first seen here: keep it, so the
     // row its tasks made stops spinning.
-    await update($, model, m =>
+    await updateModel($, pane, m =>
       m.agents.some(a => a.id === e.agentId)
         ? {
             ...m,

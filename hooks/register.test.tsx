@@ -2782,3 +2782,20 @@ test('with autoOpen off the pane waits for the command', { options: { autoOpen: 
   await $.tool.call({ tool: 'TaskCreate', subject: 'One', description: '' } as never)
   expect(opened).toEqual([])
 })
+
+test('the pane opens for a row a TaskUpdate makes, and once per session', async ($, on) => {
+  const opened: string[] = []
+  let session = 's1'
+  engine(on, [], [], false, undefined, opened)
+  on('session.id', () => ({ value: session }))
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await $.tool.call({ tool: 'TaskUpdate', taskId: '3', status: 'in_progress' } as never)
+  expect(opened).toHaveLength(1)
+  await $.tool.call({ tool: 'TaskUpdate', taskId: '3', status: 'completed' } as never)
+  expect(opened).toHaveLength(1)
+  // A new session in the same run (after /clear) opens its own.
+  session = 's2'
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await $.tool.call({ tool: 'TaskCreate', subject: 'One', description: '' } as never)
+  expect(opened).toHaveLength(2)
+})
