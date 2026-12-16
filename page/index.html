@@ -107,9 +107,10 @@ const waitedLong=d=>isWaiting(d)&&Date.now()-new Date(d.waiting.since||d.updated
 // (people/<id>/progress/…); a document read from there carries that id as
 // _who. The viewer's own id, whether they can edit the page (null: not
 // told), and the members' names, as the page's user capability gives them.
-let me='',editor=null;const names=new Map();
-// The person a document waits on, where that isn't the viewer: their name.
-const other=d=>d._who&&d._who!==me?(names.get(d._who)||'Someone'):'';
+let me='',editor=null,owns=null,team=false;const names=new Map();
+// The person a document waits on, where that isn't the viewer: their name. On
+// a team page, the page's own threads are its owner's.
+const other=d=>d._who?(d._who!==me?(names.get(d._who)||'Someone'):''):team&&owns===false?"the page's owner":'';
 const WAIT={decision:'Needs your decision',question:'Asked you a question',permission:'Waiting for your permission'};
 const waitLabel=d=>other(d)?`Waiting on ${other(d)}`:WAIT[d.waiting.kind]||'Waiting on you';
 const chipText=d=>other(d)?`Waiting on ${esc(other(d))}`:'Waiting on you';
@@ -117,7 +118,7 @@ const chipText=d=>other(d)?`Waiting on ${esc(other(d))}`:'Waiting on you';
 // and the thread's own, both as the thread's wakes named them.
 const threadLink=d=>{const k=keyOf(d),t=typeof d.thread==='string'?d.thread:'';return k&&/^cmsg_[A-Za-z0-9]+$/.test(t)?`https://claude.ai/code/project/${k}?thread=${t}`:''};
 // The tab's title counts the threads waiting, so a waiting thread shows from another tab.
-const badgeCount=list=>{const n=list.filter(x=>isWaiting(x.d)).length;return n?`(${n}) `:''};
+const badgeCount=list=>{const n=list.filter(x=>isWaiting(x.d)&&!other(x.d)).length;return n?`(${n}) `:''};
 // Where a thread waits on its person, the link says what it is for.
 const openLink=(d,w='Open thread')=>{const u=threadLink(d);return u?`<a href="${esc(u)}" target="_blank" rel="noopener">${w}</a>`:''};
 const pctOf=d=>Math.max(0,Math.min(100,Number(d.pct)||0));
@@ -320,8 +321,8 @@ const wanted=()=>location.hash.slice(1);
     // The page's own threads (not a member's on a team page) can be shown on a
     // team page too: their threads write there once this is switched on.
     const own=docs.some(x=>!x.d._who&&keyOf(x.d)===key);
-    const team=!own?'':s.team?`<p>Shown on your team page: your threads of this project write their progress there too. <button class="repo" data-team="off">Stop showing it</button></p>`:`<p>Not shown on your team page. <button class="repo" data-team="on">Show it on the team page</button></p>`;
-    return `<div class="pick">${from}${team}<form class="nm"><label for="pname">Name</label><input id="pname" maxlength="80" value="${esc(s.name)}" placeholder="As the Projects app names it" autocomplete="off"><button type="submit">Save name</button></form><p>Color</p><div class="sw">${Object.keys(COLORS).map(c=>`<button data-color="${c}" style="--pc:${COLORS[c]}" aria-label="${c}" title="${c}" aria-pressed="${s.color===c}"></button>`).join('')}</div><p>Icon</p><div class="ic">${Object.keys(ICONS).map(n=>`<button data-icon="${n}" aria-label="${n}" title="${n}" aria-pressed="${(s.icon||'')===n}">${svg(n)}</button>`).join('')}</div>${pickNote?`<p class="err" role="status">${esc(pickNote)}</p>`:''}</div>`};
+    const tp=!own?'':s.team?`<p>Shown on your team page: your threads of this project write their progress there too. <button class="repo" data-team="off">Stop showing it</button></p>`:`<p>Not shown on your team page. <button class="repo" data-team="on">Show it on the team page</button></p>`;
+    return `<div class="pick">${from}${tp}<form class="nm"><label for="pname">Name</label><input id="pname" maxlength="80" value="${esc(s.name)}" placeholder="As the Projects app names it" autocomplete="off"><button type="submit">Save name</button></form><p>Color</p><div class="sw">${Object.keys(COLORS).map(c=>`<button data-color="${c}" style="--pc:${COLORS[c]}" aria-label="${c}" title="${c}" aria-pressed="${s.color===c}"></button>`).join('')}</div><p>Icon</p><div class="ic">${Object.keys(ICONS).map(n=>`<button data-icon="${n}" aria-label="${n}" title="${n}" aria-pressed="${(s.icon||'')===n}">${svg(n)}</button>`).join('')}</div>${pickNote?`<p class="err" role="status">${esc(pickNote)}</p>`:''}</div>`};
   // Draw a view, tinted in its project's color, keeping the focus on the
   // button that had it, as a live update redraws the whole view.
   const paint=(html,key)=>{
@@ -386,7 +387,7 @@ const wanted=()=>location.hash.slice(1);
     const waiting=docs.filter(x=>isWaiting(x.d));
     const gname=x=>{const g=gs.find(g=>g.docs.includes(x));return g?`${badge(g.key)}${esc(g.name)} · `:''};
     // On a team page a wait may be on someone else, so it says only "waiting".
-    const team=docs.some(x=>x.d._who),wl=team?'Waiting':'Waiting on you';
+    const wl=team?'Waiting':'Waiting on you';
     const waits=waiting.length?`<section class="waits" aria-label="${wl}"><h2 class="lbl">${wl} · ${waiting.length}</h2><ul>${waiting.map(x=>{const d=x.d;
       return `<li><span class="wt">${gname(x)}${esc(d.title||'Progress')}</span><span class="wq"><b class="chip">${esc(waitLabel(d))}</b>${d.waiting.text?`: ${esc(d.waiting.text)}`:''}</span><span class="wa">${openLink(d,'Answer in thread')}<a href="#${threadView(x.id)}">Progress</a>${d.waiting.since?`<span class="when">asked ${rel(d.waiting.since)}</span>`:''}</span></li>`}).join('')}</ul></section>`:'';
     // A team page: one line per member, with their threads going and waiting.
@@ -454,7 +455,7 @@ const wanted=()=>location.hash.slice(1);
     try{await job;if(pending.get(key)===p&&p.n===mine){pending.delete(key);restyle();draw();}}
     catch(e){
       pending.delete(key);restyle();
-      pickNote=e&&(e.code==='invalid_argument'||e.code==='not-found')?'Only the owner or an editor can change this project\'s settings.':'Could not save.';
+      pickNote=e&&e.code==='invalid_argument'?'Only the owner or an editor can change this project\'s settings.':'Could not save.';
       draw();
     }
   };
@@ -491,7 +492,8 @@ const wanted=()=>location.hash.slice(1);
       const no=r.find(r=>r.status==='rejected');if(no)throw no.reason;
       await db.doc(x.path).delete();
     }
-    catch(e){b.textContent=e&&(e.code==='invalid_argument'||e.code==='not-found')?'Only its person, the owner or an editor can clear':'Could not clear';}
+    // A refusal can read as not found, as can a card someone else just cleared.
+    catch(e){b.textContent=e&&e.code==='invalid_argument'?'Only its person, the owner or an editor can clear':e&&e.code==='not-found'?'Already cleared, or not yours to clear':'Could not clear';}
   });
   // Cards turn stale by the clock alone, so draw again each minute.
   setInterval(()=>{if(docs.length)draw()},60*1000);
@@ -501,7 +503,7 @@ const wanted=()=>location.hash.slice(1);
   const parts=new Map(),pStyles=new Map(),pBrands=new Map();let ownBrands=new Map();
   const merge=()=>{
     all=[...parts.values()].flat().sort((a,b)=>at(b.d)-at(a.d));
-    docs=oneEach(all);
+    docs=oneEach(all);team=docs.some(x=>x.d._who);
     const theirs=m=>[...m].flatMap(([id,s])=>[...s].map(([k,v])=>[`${id}|${k}`,v]));
     saved=new Map([...theirs(pStyles),...top]);restyle();
     brands=new Map([...theirs(pBrands),...ownBrands]);
@@ -521,6 +523,7 @@ const wanted=()=>location.hash.slice(1);
   claude.use('user').then(async u=>{if(!u)return;user=u;
     try{me=await u.id()||''}catch(e){}
     try{editor=await u.canEdit()}catch(e){editor=null}
+    try{owns=await u.isOwner()}catch(e){owns=null}
     named();draw();
   },()=>{});
   // A team page: each member's own progress, styles and brands, under people/<id>.
