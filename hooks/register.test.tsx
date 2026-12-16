@@ -2535,3 +2535,49 @@ test('a wait reaches the team page too, once its thread has written there', { op
   expect(team[2]!.data).toMatchObject({ waiting: { kind: 'decision', text: 'Which layout?' } })
   expect(team[2]!.ifVersion).toBe(1)
 })
+
+test(
+  'a wait on a card cleared from the team page is no failure and never brings the card back',
+  { options: { livePage: PAGE_ID, teamPage: TEAM_ID } },
+  async ($, on) => {
+    const calls: McpCall[] = []
+    engine(on)
+    const docs = twoPages(on, calls, { 'projects/chan_A1': { team: true } })
+    await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+    await $.prompt.submit({ text: personWake, wait: true, origin: { kind: 'projects-relay' } })
+    await $.tool.call(card('Job\n\n✱ One'))
+    await settle()
+    // The owner clears the card on the team page.
+    docs.delete(`${TEAM_ID} people/u_me/progress/sess_1`)
+    await $.tool.call({ tool: DECIDE, question: 'Which layout?', options: [], recommended: 0 } as never)
+    await settle()
+    expect(docs.has(`${TEAM_ID} people/u_me/progress/sess_1`)).toBe(false)
+    const next = await $.tool.call(card('Job\n\n✓ One'))
+    expect((next.context ?? []).filter(c => c.includes('team page'))).toEqual([])
+  },
+)
+
+test(
+  'a wait reaches a team page document an earlier run of the thread wrote',
+  { options: { livePage: PAGE_ID, teamPage: TEAM_ID } },
+  async ($, on) => {
+    const calls: McpCall[] = []
+    engine(on)
+    const docs = twoPages(on, calls, { 'projects/chan_A1': { team: true } })
+    docs.set(`${TEAM_ID} people/u_me/progress/sess_1`, { version: 4, data: { title: 'Job' } })
+    on('mcp.call', { tool: 'db_whoami' }, () => ({
+      value: { content: [{ type: 'text', text: 'Who you are here:\n{"asLevel":"interact","id":"u_me","role":"contributor"}' }], isError: false },
+    }))
+    // A new process: the transcript says the thread's document was sent.
+    on('state.get', (_, e, next) =>
+      (e as { key: string }).key === 'pageSent' ? { value: { value: { 'sess/1': true }, version: 1 } } : next(e),
+    )
+    await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+    await $.prompt.submit({ text: personWake, wait: true, origin: { kind: 'projects-relay' } })
+    await $.tool.call({ tool: DECIDE, question: 'Which layout?', options: [], recommended: 0 } as never)
+    await settle()
+    const team = teamWrites(calls).filter(w => w.path === 'people/u_me/progress/sess_1')
+    expect(team.at(-1)).toMatchObject({ op: 'update', data: { waiting: { kind: 'decision' } } })
+    expect(docs.get(`${TEAM_ID} people/u_me/progress/sess_1`)?.version).toBe(5)
+  },
+)

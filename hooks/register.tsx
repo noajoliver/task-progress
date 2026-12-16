@@ -1191,12 +1191,26 @@ export const newTeamState = (): TeamState => ({ cache: {}, listed: new Set(), sw
 // A switch is read again once this old, so turning it on or off takes effect
 // within a minute.
 const SWITCH_TTL = 60 * 1000
-const MEMBER_ID = /"id"\s*:\s*"([A-Za-z0-9_-]{1,128})"/
+
+// The member's id in a db_whoami answer: the top-level "id" of the JSON it
+// answers with, on its own or as one line of the answer.
+const memberIdIn = (text: string): string | undefined => {
+  for (const part of [text, ...text.split('\n')]) {
+    try {
+      const got: unknown = JSON.parse(part.trim())
+      const id = typeof got === 'object' && got !== null ? (got as { id?: unknown }).id : undefined
+      if (typeof id === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(id)) return id
+    } catch {
+      // not this part
+    }
+  }
+  return undefined
+}
 
 // The one document a db_get answers with: what its untrusted-document tag
 // holds, as JSON; undefined where it holds none.
 const storedDoc = (text: string): Record<string, unknown> | undefined => {
-  const body = /<(untrusted-document-[A-Za-z0-9]+)>([\s\S]*?)<\/\1>/.exec(text)?.[2]?.trim()
+  const body = /<(untrusted-document-[^\s>]+)[^>]*>([\s\S]*?)<\/\1>/.exec(text)?.[2]?.trim()
   if (body === undefined || body === '') return undefined
   try {
     const doc: unknown = JSON.parse(body)
@@ -1232,6 +1246,12 @@ async function teamSwitch(
   return on
 }
 
+// Whether a document is no longer on a page (cleared there).
+async function clearedAt($: PageDollar, at: { server: string; page: { slug: string } }, path: string): Promise<boolean> {
+  const got = await $.mcp.call(at.server, 'db_get', { slug: at.page.slug, path })
+  return !got.isError && /"exists"\s*:\s*false/.test(textOf(got))
+}
+
 // Writes one change to this session's document on the team page, where its
 // project is switched on; a project switched off takes back what this run
 // wrote there. Answers how it went, in a few words.
@@ -1253,7 +1273,7 @@ async function writeTeam(
   if (typeof at === 'string') return at
   if (team.member?.slug !== at.page.slug) {
     const got = await $.mcp.call(at.server, 'db_whoami', { slug: at.page.slug })
-    const id = got.isError ? undefined : MEMBER_ID.exec(textOf(got))?.[1]
+    const id = got.isError ? undefined : memberIdIn(textOf(got))
     if (id === undefined) return `failed: db_whoami on ${at.server} gave no id: ${textOf(got).slice(0, 200)}`
     team.member = { slug: at.page.slug, id }
   }
@@ -1261,12 +1281,24 @@ async function writeTeam(
   if (!on) {
     if (!team.wrote.has(path)) return 'off'
     const gone = await writeAt($, link, { op: 'delete' }, team.cache, path)
-    if (gone.startsWith('written')) team.wrote.delete(path)
+    if (gone.startsWith('written') || (await clearedAt($, at, path))) {
+      team.wrote.delete(path)
+      return `gone: ${path}`
+    }
     return gone
   }
-  // A wait changes a document already there; one this run hasn't written
-  // waits for the next checklist update.
-  if (change.op === 'update' && !team.wrote.has(path)) return 'off'
+  // A wait changes the document already there, if there is one: an update
+  // refused because it is gone (cleared on the page) is no failure, and never
+  // brings the card back.
+  if (change.op === 'update') {
+    const wrote = await writeAt($, link, change, team.cache, path)
+    if (wrote.startsWith('written')) team.wrote.add(path)
+    else if (await clearedAt($, at, path)) {
+      team.wrote.delete(path)
+      return `kept: ${path} was cleared`
+    }
+    return wrote
+  }
   // The member's own document lists them on the page: made once a run.
   if (!team.listed.has(at.page.slug)) {
     const listed = await writeAt(
