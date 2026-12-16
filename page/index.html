@@ -17,13 +17,13 @@ h1,h2{font:800 clamp(24px,4vw,40px)/1.05 Archivo;font-stretch:112%;margin:0;text
 .bar{height:14px;background:var(--line);margin:20px 0 28px}.fill{height:100%;width:0;background:var(--accent,var(--red));transition:width .4s}
 section{margin-bottom:56px}
 ol{list-style:none;margin:0;padding:0}
-li{display:grid;grid-template-columns:28px minmax(0,1fr) auto;gap:10px;padding:10px 0;border-bottom:1px solid var(--line);align-items:baseline}
+li{display:grid;grid-template-columns:28px minmax(0,1fr);gap:10px;padding:10px 0;border-bottom:1px solid var(--line);align-items:baseline}
 li .m{font-weight:600;text-align:center}
 li.done{color:var(--grey)}li.done .m{color:var(--ink)}
 li.active .m{color:var(--accent,var(--red))}li.active .t{font-weight:600}
 li.stopped .m{color:var(--red)}
 li.agent .t{font-size:14px}
-li .n{font-size:13px;color:var(--grey);white-space:nowrap}
+li .n{font-size:13px;font-weight:400;color:var(--grey);margin-inline-start:8px}
 section.stale,section.stale li .m{color:var(--grey)}section.stale .fill{background:var(--grey)}
 .clear{font:600 14px Archivo,system-ui,sans-serif;color:var(--ink);background:none;border:1px solid var(--ink);padding:6px 14px;cursor:pointer;margin-top:8px}.clear:hover{background:var(--ink);color:var(--bg)}.clear:disabled{opacity:.5;cursor:default}
 h3,.lbl{font:600 13px Archivo;letter-spacing:.08em;text-transform:uppercase;color:var(--grey);margin:0 0 16px}
@@ -38,29 +38,40 @@ h3,.lbl{font:600 13px Archivo;letter-spacing:.08em;text-transform:uppercase;colo
 .nm{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:16px}.nm label{font-size:14px;color:var(--grey);width:100%}.nm input{font:16px Archivo,system-ui,sans-serif;color:var(--ink);background:var(--bg);border:1px solid var(--line);padding:6px 10px;flex:1 1 240px}.nm button{font:600 14px Archivo,system-ui,sans-serif;color:var(--ink);background:none;border:1px solid var(--ink);padding:6px 14px;cursor:pointer}
 .pick p{margin:0 0 8px;font-size:14px;color:var(--grey)}.pick p.err{color:var(--red)}
 .sw,.ic{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:16px}.ic{margin-bottom:0}
-.sw button{width:30px;height:30px;border-radius:50%;border:0;background:var(--pc);cursor:pointer}
-.ic button{width:36px;height:36px;display:grid;place-items:center;border:1px solid var(--line);background:none;color:var(--ink);border-radius:8px;cursor:pointer}.ic svg{width:20px;height:20px}
+.sw button{width:30px;height:30px;border-radius:0;border:0;background:var(--pc);cursor:pointer}
+.ic button{width:36px;height:36px;display:grid;place-items:center;border:1px solid var(--line);background:none;color:var(--ink);border-radius:0;cursor:pointer}.ic svg{width:20px;height:20px}
 .sw button[aria-pressed=true],.ic button[aria-pressed=true]{outline:3px solid var(--ink);outline-offset:2px}
 .ic button:hover{background:var(--line)}
 .dash{display:flex;flex-wrap:wrap;gap:16px 32px;align-items:center;justify-content:space-between;margin-bottom:28px}
-.stats{display:flex;flex-wrap:wrap;gap:10px}.stat{background:var(--tile);border-radius:12px;padding:12px 18px;min-width:120px}.stat b{display:block;font:800 28px/1.2 Archivo}.stat span{font-size:13px;color:var(--grey)}.stat.warn b{color:var(--warn)}
-.tiles{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,340px),1fr));gap:16px;align-items:start}
-.tile,.stat{--grey:light-dark(#5f5f5f,#a3a3a3)}
-.tile{background:var(--tile);border-radius:16px;padding:20px;display:flex;flex-direction:column;gap:16px;margin:0}
-.tile.quiet{color:var(--grey)}.tile.quiet .arc{stroke:var(--grey)}
-.th{display:flex;align-items:center;gap:14px}.th h2{font-size:20px}.th h2 a{color:inherit;text-decoration:none}.th h2 a:hover,.th h2 a:focus-visible{text-decoration:underline}
-.ring{position:relative;width:64px;height:64px;flex:none}.ring svg{width:100%;height:100%;transform:rotate(-90deg);fill:none;stroke-width:4}.ring circle{stroke:var(--line)}.ring .arc{stroke:var(--accent,var(--ink));stroke-linecap:round;transition:stroke-dasharray .4s}.ring span{position:absolute;inset:0;display:grid;place-items:center;font-weight:800;font-size:15px}
+.stats{display:flex;flex-wrap:wrap;gap:12px 0}.stat{padding:0 24px;border-inline-start:1px solid var(--line)}.stat:first-child{padding-inline-start:0;border:0}.stat b{display:block;font:800 40px/1 Archivo;font-stretch:112%;letter-spacing:-.02em}.stat span{font-size:13px;color:var(--grey)}.stat.warn b{color:var(--warn)}
+.tiles{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,340px),1fr));gap:48px 32px;align-items:start}
+.tile{border-top:4px solid var(--accent,var(--ink));padding-top:16px;display:flex;flex-direction:column;gap:16px;margin:0}
+.tile.quiet{color:var(--grey);border-top-color:var(--line)}
+.th{display:flex;align-items:flex-start;gap:16px}.th h2{font-size:20px}.th h2 a{color:inherit;text-decoration:none}.th h2 a:hover,.th h2 a:focus-visible{text-decoration:underline}
+.num{font:800 44px/.9 Archivo;font-stretch:112%;letter-spacing:-.02em;flex:none}
 .tls{display:flex;flex-direction:column;gap:4px}
-a.tl{display:block;color:inherit;text-decoration:none;padding:6px 8px;margin:0 -8px;border-radius:8px}a.tl:hover{background:var(--line)}a.tl:focus-visible{outline:2px solid var(--accent,var(--ink));outline-offset:2px}
+a.tl{display:block;color:inherit;text-decoration:none;padding:6px 8px;margin:0 -8px}a.tl:hover{background:var(--tile)}a.tl:focus-visible{outline:2px solid var(--accent,var(--ink));outline-offset:2px}
 .tt{display:flex;flex-wrap:wrap;justify-content:space-between;gap:0 8px;font-size:14px;font-weight:600}.tt>span:first-child{flex:1 1 12em;overflow-wrap:anywhere}.tc{color:var(--grey);font-weight:400;white-space:nowrap}
-.segs{display:flex;gap:3px;margin-top:6px}.segs span{flex:1;height:6px;border-radius:3px;background:var(--line)}.segs .on{background:var(--accent,var(--ink))}.segs .now{background:var(--accent,var(--ink));opacity:.35}
-.tl .bar{margin:6px 0 0;height:6px;border-radius:3px;overflow:hidden}.tl .fill{background:var(--accent,var(--ink))}.tl.stale{color:var(--grey)}.tl.stale .on,.tl.stale .fill{background:var(--grey)}
+.segs{display:flex;gap:3px;margin-top:6px}.segs span{flex:1;height:6px;background:var(--line)}.segs .on{background:var(--accent,var(--ink))}.segs .now{background:var(--accent,var(--ink));opacity:.35}
+.tl .bar,.row .bar{margin:6px 0 0;height:6px}.tl .fill,.row .fill{background:var(--accent,var(--ink))}.tl.stale,.row.stale{color:var(--grey)}.tl.stale .on,.tl.stale .fill,.row.stale .on,.row.stale .fill{background:var(--grey)}
 .tq{display:block;font-size:13px;color:var(--grey);margin-top:4px}
 .tf{font-size:13px;color:var(--grey);border-top:1px solid var(--line);padding-top:10px;text-decoration:none}a.tf:hover,a.tf:focus-visible{color:var(--ink);text-decoration:underline}
-.wait{border-inline-start:6px solid var(--warn);background:var(--tile);padding:12px 16px;margin:16px 0 0;border-radius:4px}.wait b{color:var(--warn)}.wait p{margin:4px 0 0}.wait .when{color:var(--grey);font-size:14px}.wait a{color:var(--ink);font-weight:600;margin-inline-end:16px}
-.waits{background:var(--tile);border-inline-start:6px solid var(--warn);border-radius:12px;padding:16px 20px;margin-bottom:28px}.waits .lbl{color:var(--warn);margin-bottom:8px}.waits ul{list-style:none;margin:0;padding:0}.waits li{display:block;padding:10px 0;border-bottom:1px solid var(--line)}.waits li:last-child{border-bottom:0}.waits .wt{font-weight:600}.waits .wq{display:block;margin-top:2px}.waits .wa{display:flex;flex-wrap:wrap;gap:4px 16px;font-size:14px;margin-top:4px}.waits .wa a{color:var(--ink);font-weight:600}.waits .when{color:var(--grey)}
+.wait{border-inline-start:6px solid var(--warn);background:var(--tile);padding:12px 16px;margin:16px 0 0}.wait b{color:var(--warn)}.wait p{margin:4px 0 0}.wait .when{color:var(--grey);font-size:14px}.wait a{color:var(--ink);font-weight:600;margin-inline-end:16px}
+.waits{background:var(--tile);border-inline-start:6px solid var(--warn);padding:16px 20px;margin-bottom:40px}.waits .lbl{color:var(--warn);margin-bottom:8px}.waits ul{list-style:none;margin:0;padding:0}.waits li{display:block;padding:10px 0;border-bottom:1px solid var(--line)}.waits li:last-child{border-bottom:0}.waits .wt{font-weight:600}.waits .wq{display:block;margin-top:2px}.waits .wa{display:flex;flex-wrap:wrap;gap:4px 16px;font-size:14px;margin-top:4px}.waits .wa a{color:var(--ink);font-weight:600}.waits .wa a+a{color:var(--grey);font-weight:400}.waits .when{color:var(--grey)}
 .chip{color:var(--warn);font-weight:600}
-@media(prefers-reduced-motion:reduce){.fill,.ring .arc{transition:none}}
+.rows{border-top:2px solid var(--ink);margin-bottom:40px}
+details.row{border-bottom:1px solid var(--line)}
+details.row>summary{display:grid;grid-template-columns:5.5em minmax(0,1fr) 1em;gap:16px;align-items:start;padding:16px 0;cursor:pointer;list-style:none}
+details.row>summary::-webkit-details-marker{display:none}
+details.row>summary::after{content:'+';font:600 20px/1 Archivo;text-align:end}details.row[open]>summary::after{content:'–'}
+details.row>summary:hover .tt>span:first-child{text-decoration:underline}
+details.row>summary:focus-visible{outline:2px solid var(--accent,var(--ink));outline-offset:2px}
+.rp{font:800 30px/1 Archivo;font-stretch:112%;letter-spacing:-.02em}
+.rt .tt{font-size:16px}
+.rb{padding:0 0 24px calc(5.5em + 16px)}
+.rl{display:flex;flex-wrap:wrap;gap:8px 20px;align-items:baseline;margin:16px 0 0;font-size:14px}.rl a{color:var(--ink);font-weight:600}.rl .clear{margin:0}
+@media(max-width:600px){.stats{display:grid;grid-template-columns:1fr 1fr;gap:16px}.stat{padding:0;border:0}details.row>summary{grid-template-columns:4em minmax(0,1fr) 1em;gap:12px}.rp{font-size:22px}.rb{padding-inline-start:0}}
+@media(prefers-reduced-motion:reduce){.fill{transition:none}}
 </style></head><body>
 <main>
 <div id="threads"></div>
@@ -75,6 +86,11 @@ const mark={done:'✓',active:'✱',todo:'○',stopped:'✗'};
 const stateName={done:'Done',active:'In progress',todo:'To do',stopped:'Stopped'};
 const time=t=>{const d=new Date(t);return isNaN(d)?'':d.toLocaleString([],{month:'short',day:'numeric',hour:'numeric',minute:'2-digit',second:'2-digit'})};
 // Finished by its counts, never by the rounded percentage (199 of 200 shows 100%).
+// When, from now: the page redraws each minute, so it stays true. Past a day, the date;
+// the full time shows on hover.
+const rel=t=>{const d=new Date(t);if(isNaN(d))return '';const m=Math.round((Date.now()-d)/60000);
+  const w=m<1?'just now':m<60?`${m} min ago`:m<24*60?`${Math.floor(m/60)} h ago`:d.toLocaleString([],{month:'short',day:'numeric',hour:'numeric',minute:'2-digit'});
+  return `<time datetime="${esc(d.toISOString())}" title="${esc(time(t))}">${esc(w)}</time>`};
 const isDone=d=>{const t=Number(d.total)||0;return t>0?(Number(d.done)||0)>=t:(Number(d.pct)||0)>=100};
 // A thread that stopped short of done with no update for 30 minutes is shown
 // as stopped: its last state stays, greyed, so a lost thread doesn't look busy.
@@ -93,7 +109,8 @@ const waitLabel=d=>WAIT[d.waiting.kind]||'Waiting on you';
 const threadLink=d=>{const k=keyOf(d),t=typeof d.thread==='string'?d.thread:'';return k&&/^cmsg_[A-Za-z0-9]+$/.test(t)?`https://claude.ai/code/project/${k}?thread=${t}`:''};
 // The tab's title counts the threads waiting, so a waiting thread shows from another tab.
 const badgeCount=list=>{const n=list.filter(x=>isWaiting(x.d)).length;return n?`(${n}) `:''};
-const openLink=d=>{const u=threadLink(d);return u?`<a href="${esc(u)}" target="_blank" rel="noopener">Open thread</a>`:''};
+// Where a thread waits on its person, the link says what it is for.
+const openLink=(d,w='Open thread')=>{const u=threadLink(d);return u?`<a href="${esc(u)}" target="_blank" rel="noopener">${w}</a>`:''};
 const pctOf=d=>Math.max(0,Math.min(100,Number(d.pct)||0));
 // A document's project: its chan_ id, or none for a thread outside a project
 // (or a build from before 0.3.8). A view's name is the id after chan_, as a
@@ -232,22 +249,24 @@ const colorOf=key=>brandOf(key).color||(styleOf(key).color?COLORS[styleOf(key).c
 const badge=key=>{const b=brandOf(key);if(b.logo)return `<span class="pi pl"><img src="${b.logo}" alt=""></span>`;const s=styleOf(key),c=colorOf(key);return s.icon||c?`<span class="pi" style="--pc:${c||'var(--grey)'}">${svg(s.icon||'Projects')}</span>`:''};
 const accent=key=>{const c=colorOf(key);return c?` style="--accent:${c}"`:''};
 // What a waiting thread asks, above its bar.
-const waitBox=d=>isWaiting(d)?`<div class="wait" role="status"><b>${esc(waitLabel(d))}</b>${d.waiting.since?` <span class="when">· since ${esc(time(d.waiting.since))}</span>`:''}${d.waiting.text?`<p>${esc(d.waiting.text)}</p>`:''}${openLink(d)?`<p>${openLink(d)}</p>`:''}</div>`:'';
-// A card's title is the page's h1 in a thread's own view, an h2 where cards are listed.
-const card=(d,id,tag,h='h2')=>{
-  const steps=Array.isArray(d.steps)?d.steps:[];
-  const pct=pctOf(d);
-  const total=Number(d.total)||0,done=Number(d.done)||0;
-  const rows=steps.map(s=>{
+const waitBox=d=>isWaiting(d)?`<div class="wait" role="status"><b>${esc(waitLabel(d))}</b>${d.waiting.since?` <span class="when">· asked ${rel(d.waiting.since)}</span>`:''}${d.waiting.text?`<p>${esc(d.waiting.text)}</p>`:''}${threadLink(d)?`<p>${openLink(d,'Answer in thread')}</p>`:''}</div>`:'';
+// A thread's steps, nested by depth, each mark named for a screen reader and
+// each note beside its label.
+const stepList=d=>`<ol>${(Array.isArray(d.steps)?d.steps:[]).map(s=>{
     const st=mark[s.state]?s.state:'todo';
     const pad=(Number(s.depth)||0)*24;
-    return `<li class="${st}${s.agent?' agent':''}" style="padding-inline-start:${pad}px"><span class="m" aria-hidden="true">${s.agent?'⤷':mark[st]}</span><span class="t"><span class="vh">${s.agent?`Subagent, ${stateName[st].toLowerCase()}`:stateName[st]}: </span>${esc(s.label)}</span><span class="n">${esc(s.note)}</span></li>`;
-  }).join('');
-  const finished=isDone(d)&&!isWaiting(d),stale=isStale(d);
-  const meta=(total?`${done} of ${total} steps done`:'')+(d.updatedAt?` · ${stale?'no update since':isRefill(d)?'refreshed':'updated'} ${esc(time(d.updatedAt))}`:'');
-  // A finished card, or one that stopped, can be cleared from the page.
-  const clear=finished||stale||waitedLong(d)?`<button class="clear" data-id="${esc(id)}">Clear</button>`:'';
-  return `<section${stale?' class="stale"':''}><header><div class="pct">${pct}%</div><div>${tag?`<span class="tag">${esc(tag)}</span>`:''}<${h}>${esc(d.title||'Progress')}</${h}></div><div class="meta">${meta}${clear?'<br>'+clear:''}</div></header>${waitBox(d)}<div class="bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${pct}" aria-label="${esc(d.title||'Progress')}"><div class="fill" style="width:${pct}%"></div></div><ol>${rows}</ol></section>`;
+    return `<li class="${st}${s.agent?' agent':''}" style="padding-inline-start:${pad}px"><span class="m" aria-hidden="true">${s.agent?'⤷':mark[st]}</span><span class="t"><span class="vh">${s.agent?`Subagent, ${stateName[st].toLowerCase()}`:stateName[st]}: </span>${esc(s.label)}${s.note?`<span class="n">${esc(s.note)}</span>`:''}</span></li>`;
+  }).join('')}</ol>`;
+// A finished card, or one that stopped, can be cleared from the page.
+const clearBtn=(d,id)=>(isDone(d)&&!isWaiting(d))||isStale(d)||waitedLong(d)?`<button class="clear" data-id="${esc(id)}">Clear</button>`:'';
+// One thread's full card, in its own view: its title is the page's h1.
+const card=(d,id,tag,h='h2')=>{
+  const pct=pctOf(d);
+  const total=Number(d.total)||0,done=Number(d.done)||0;
+  const stale=isStale(d);
+  const meta=(total?`${done} of ${total} steps done`:'')+(d.updatedAt?` · ${stale?'last update':isRefill(d)?'refreshed':'updated'} ${rel(d.updatedAt)}`:'');
+  const clear=clearBtn(d,id);
+  return `<section${stale?' class="stale"':''}><header><div class="pct">${pct}%</div><div>${tag?`<span class="tag">${esc(tag)}</span>`:''}<${h}>${esc(d.title||'Progress')}</${h}></div><div class="meta">${meta}${clear?'<br>'+clear:''}</div></header>${waitBox(d)}<div class="bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${pct}" aria-label="${esc(d.title||'Progress')}"><div class="fill" style="width:${pct}%"></div></div>${stepList(d)}</section>`;
 };
 // Every project on the page, newest update first, each with its threads and a
 // name: the one its newest named document gives, else its id.
@@ -276,6 +295,8 @@ const wanted=()=>location.hash.slice(1);
   // The project whose picker is open, and what its last save answered.
   // Whether the store has answered for project styles, so picks may start.
   let picking='',pickNote='',ready=false;
+  // Which project-view rows are open, by document: a waiting thread's row starts open.
+  const opened=new Map();
   const picker=key=>{const s=styleOf(key);
     const r=repoBrand(key),off=s.repoOff,what=r.logo&&r.color?'logo and color':r.logo?'logo':'color',where=r.from&&r.from!=='.'?` (${esc(r.from)})`:'';
     const from=!(r.logo||r.color)?'':off?`<p>The ${what} found in the project's repo${where} is turned off; the picks below show. <button class="repo" data-repo="on">Use the repo's</button></p>`:`<p>Using the ${what} found in the project's repo${where}; the picks below show only where it has none. <button class="repo" data-repo="off">Use my picks instead</button></p>`;
@@ -283,7 +304,7 @@ const wanted=()=>location.hash.slice(1);
   // Draw a view, tinted in its project's color, keeping the focus on the
   // button that had it, as a live update redraws the whole view.
   const paint=(html,key)=>{
-    const a=document.activeElement,f=a&&a.closest&&a.closest('#threads')?['data-color','data-icon','data-key','data-id'].find(n=>a.hasAttribute(n)):'';
+    const a=document.activeElement,f=a&&a.closest&&a.closest('#threads')?['data-color','data-icon','data-key','data-id','data-row'].find(n=>a.hasAttribute(n)):'';
     const fv=f?a.getAttribute(f):'';
     // A name being typed survives a redraw, with its caret.
     const typing=$('pname'),tv=typing&&typing.value,tf=typing&&typing===a,ts=tf&&[a.selectionStart,a.selectionEnd];
@@ -292,7 +313,10 @@ const wanted=()=>location.hash.slice(1);
     const c=colorOf(key);if(c)el.style.setProperty('--accent',c);else el.style.removeProperty('--accent');
     if(f){const b=[...el.querySelectorAll(`[${f}]`)].find(b=>b.getAttribute(f)===fv);if(b)b.focus();}
   };
-  // One project: every thread still going (the newest 12), then the one that finished last.
+  // One project: a row per thread still going (waiting first, the newest 12),
+  // then the one that finished last. A row opens to the thread's steps.
+  const row=x=>{const d=x.d,st=isStale(d),w=isWaiting(d),fin=isDone(d)&&!w,{done,total}=steps(d),o=opened.has(x.id)?opened.get(x.id):w;
+    return `<details class="row${st?' stale':''}"${o?' open':''}><summary data-row="${esc(x.id)}"><span class="rp">${pctOf(d)}%</span><span class="rt"><span class="tt"><span>${esc(d.title||'Progress')}</span><span class="tc">${w?'<span class="chip">Waiting on you</span>'+(total?' · ':''):''}${fin?'finished':total?`${done}/${total}`:''}</span></span>${segs(d,!st&&!fin)}${nowLine(d)}</span></summary><div class="rb">${waitBox(d)}${stepList(d)}<p class="rl">${w?'':openLink(d)}<a href="#${threadView(x.id)}">Full view</a>${clearBtn(d,x.id)}</p></div></details>`};
   const project=(g,view)=>{
     const mine=g?g.docs:[];
     // A thread waiting on its person comes first, finished or not.
@@ -305,17 +329,16 @@ const wanted=()=>location.hash.slice(1);
     const key=g?g.key:view.startsWith('p-')?'chan_'+view.slice(2):'';
     const ok=/^chan_[A-Za-z0-9]+$/.test(key);
     if(picking&&picking!==key)picking='';
-    paint(`<div class="top"><h1>${badge(key)}${esc(g?g.name:view==='no-project'?'No project':'This project')}</h1><span class="links">${ok&&ready?`<button class="style" data-key="${esc(key)}" aria-expanded="${picking===key}">Name, icon and color</button>`:''}<a href="#all">All projects</a></span></div>`+(ok&&picking===key?picker(key):'')+active.map(x=>card(x.d,x.id)).join('')+(finished?`<p class="lbl">Finished last</p>${card(finished.d,finished.id)}`:''),key);
+    paint(`<div class="top"><h1>${badge(key)}${esc(g?g.name:view==='no-project'?'No project':'This project')}</h1><span class="links">${ok&&ready?`<button class="style" data-key="${esc(key)}" aria-expanded="${picking===key}">Name, icon and color</button>`:''}<a href="#all">All projects</a></span></div>`+(ok&&picking===key?picker(key):'')+(active.length?`<div class="rows">${active.map(row).join('')}</div>`:'')+(finished?`<p class="lbl">Finished last</p><div class="rows">${row(finished)}</div>`:''),key);
   };
-  // Every project as a tile: a ring for how far its threads still going are,
+  // Every project as a tile: a figure for how far its threads still going are,
   // a line with a step-by-step bar for each of them, and the one that
   // finished last. Above the tiles, the figures for every project together.
   const steps=d=>({done:Number(d.done)||0,total:Number(d.total)||0});
   const running=d=>(Array.isArray(d.steps)?d.steps:[]).filter(s=>s&&s.agent&&s.state==='active').length;
   const plural=(n,w)=>`${n} ${w}${n===1?'':'s'}`;
   // How far a set of threads is: their steps done of their steps in all,
-  // or, where none has a count, their average percentage. The figure above
-  // the tiles and each tile's ring use this one rule.
+  // or, where none has a count, their average percentage, as each tile's figure shows.
   const figure=list=>{const t=list.reduce((n,x)=>n+steps(x.d).total,0),dn=list.reduce((n,x)=>n+steps(x.d).done,0);
     return{done:dn,total:t,pct:t?Math.round(100*dn/t):list.length?Math.round(list.reduce((n,x)=>n+pctOf(x.d),0)/list.length):0}};
   // A bar of one segment per step, from the thread's own leaf steps (a step
@@ -327,37 +350,42 @@ const wanted=()=>location.hash.slice(1);
     if(!l.length||l.length>24)return `<div class="bar"><div class="fill" style="width:${pctOf(d)}%"></div></div>`;
     return `<div class="segs" aria-hidden="true">${l.map(s=>`<span class="${s.state==='done'||s.state==='stopped'?'on':s.state==='active'&&live?'now':''}"></span>`).join('')}</div>`};
   const line=x=>{const d=x.d,st=isStale(d),fin=isDone(d),{done,total}=steps(d);
-    return `<a class="tl${st?' stale':''}" href="#${threadView(x.id)}"><span class="tt"><span>${esc(d.title||'Progress')}</span><span class="tc">${isWaiting(d)?'<span class="chip">Waiting on you</span> · ':''}${fin?'finished':total?`${done}/${total}`:pctOf(d)+'%'}</span></span>${segs(d,!st&&!fin)}${st?`<small class="tq">No update since ${esc(time(d.updatedAt))}</small>`:''}</a>`};
-  const ring=(p,quiet)=>`<div class="ring${quiet?' quiet':''}"><svg viewBox="0 0 36 36" aria-hidden="true"><circle cx="18" cy="18" r="15.5"/><circle class="arc" cx="18" cy="18" r="15.5" pathLength="100" stroke-dasharray="${p} 100"/></svg><span>${p}%</span></div>`;
+    return `<a class="tl${st?' stale':''}" href="#${threadView(x.id)}"><span class="tt"><span>${esc(d.title||'Progress')}</span><span class="tc">${isWaiting(d)?'<span class="chip">Waiting on you</span> · ':''}${fin?'finished':total?`${done}/${total}`:pctOf(d)+'%'}</span></span>${segs(d,!st&&!fin)}${nowLine(d)}</a>`};
+  // Under a thread's bar: what it is doing now (its last step in progress and
+  // the agent on it), or, gone quiet, when it last updated.
+  const nowLine=d=>{if(isStale(d))return `<small class="tq">Last update ${rel(d.updatedAt)}</small>`;if(isDone(d))return '';
+    const l=Array.isArray(d.steps)?d.steps:[],s=[...l].reverse().find(s=>s&&!s.agent&&s.state==='active'),a=l.filter(s=>s&&s.agent&&s.state==='active');
+    return s?`<small class="tq">Now: ${esc(s.label)}${a.length?' · '+(a.length===1?esc(a[0].label):plural(a.length,'agent')):''}</small>`:''};
   const dashboard=gs=>{
     document.title=`${badgeCount(docs)}All projects: live progress`;
     const live=docs.filter(x=>!isDone(x.d)&&!isStale(x.d));
-    const all=figure(live);
     const agents=live.reduce((n,x)=>n+running(x.d),0);
     const quiet=docs.filter(x=>isStale(x.d)).length;
     // Every thread waiting on its person, across projects, above the tiles.
     const waiting=docs.filter(x=>isWaiting(x.d));
     const gname=x=>{const g=gs.find(g=>g.docs.includes(x));return g?`${badge(g.key)}${esc(g.name)} · `:''};
     const waits=waiting.length?`<section class="waits" aria-label="Waiting on you"><h2 class="lbl">Waiting on you · ${waiting.length}</h2><ul>${waiting.map(x=>{const d=x.d;
-      return `<li><span class="wt">${gname(x)}${esc(d.title||'Progress')}</span><span class="wq"><b class="chip">${esc(waitLabel(d))}</b>${d.waiting.text?`: ${esc(d.waiting.text)}`:''}</span><span class="wa">${openLink(d)}<a href="#${threadView(x.id)}">Progress</a>${d.waiting.since?`<span class="when">since ${esc(time(d.waiting.since))}</span>`:''}</span></li>`}).join('')}</ul></section>`:'';
+      return `<li><span class="wt">${gname(x)}${esc(d.title||'Progress')}</span><span class="wq"><b class="chip">${esc(waitLabel(d))}</b>${d.waiting.text?`: ${esc(d.waiting.text)}`:''}</span><span class="wa">${openLink(d,'Answer in thread')}<a href="#${threadView(x.id)}">Progress</a>${d.waiting.since?`<span class="when">asked ${rel(d.waiting.since)}</span>`:''}</span></li>`}).join('')}</ul></section>`:'';
     const tile=g=>{
       // A thread waiting on its person stays listed, finished or not.
       const going=g.docs.filter(x=>!isDone(x.d)||isWaiting(x.d));
       const last=g.docs.find(x=>isDone(x.d)&&!isWaiting(x.d));
       const on=going.filter(x=>!isStale(x.d));
-      // The ring counts the threads still going, as the figure above does;
+      // The figure counts the threads still going;
       // a project whose threads have all gone quiet counts those, greyed.
       const counted=on.length?on:going;
       const p=counted.length?figure(counted).pct:100;
       const a=on.reduce((n,x)=>n+running(x.d),0);
       const sub=on.length?plural(on.length,'thread')+' going'+(a?' · '+plural(a,'agent'):''):going.length?'Gone quiet':'All done';
-      const foot=last?`<a class="tf" href="#${threadView(last.id)}">Finished last: ${esc(last.d.title||'Progress')} · ${esc(time(last.d.updatedAt))}</a>`:`<span class="tf">Updated ${esc(time(g.docs[0].d.updatedAt))}</span>`;
-      return `<section class="tile${!on.length&&going.length?' quiet':''}"${accent(g.key)}><div class="th">${ring(p,!on.length&&going.length)}<div><h2><a href="#${viewOf(g.key)}">${badge(g.key)}${esc(g.name)}</a></h2><div class="meta">${sub}</div></div></div>${going.length?`<div class="tls">${going.slice(0,12).map(line).join('')}</div>`:''}${foot}</section>`;
+      const foot=last?`<a class="tf" href="#${threadView(last.id)}">Finished last: ${esc(last.d.title||'Progress')} · ${rel(last.d.updatedAt)}</a>`:`<span class="tf">Updated ${rel(g.docs[0].d.updatedAt)}</span>`;
+      return `<section class="tile${!on.length&&going.length?' quiet':''}"${accent(g.key)}><div class="th"><div class="num">${p}%</div><div><h2><a href="#${viewOf(g.key)}">${badge(g.key)}${esc(g.name)}</a></h2><div class="meta">${sub}</div></div></div>${going.length?`<div class="tls">${going.slice(0,12).map(line).join('')}</div>`:''}${foot}</section>`;
     };
+    // Live projects first, then those gone quiet or done, each newest first.
+    const rank=g=>g.docs.some(x=>(!isDone(x.d)||isWaiting(x.d))&&!isStale(x.d))?0:1;
     const stat=(n,w,cls)=>`<div class="stat${cls?' '+cls:''}"><b>${n}</b><span>${w}</span></div>`;
     $('empty').hidden=docs.length>0;
     $('empty').textContent='No progress yet. A thread shows up here at its first checklist update.';
-    paint(docs.length?`<header class="dash"><div><h1>All projects</h1><div class="meta">Updated ${esc(time(docs[0].d.updatedAt))}</div></div><div class="stats">${live.length?stat(all.pct+'%',all.total?`${all.done} of ${all.total} steps`:'done so far'):stat('–','nothing going')}${stat(live.length,`thread${live.length===1?'':'s'} going`)}${stat(agents,`agent${agents===1?'':'s'} running`)}${waiting.length?stat(waiting.length,`waiting on you`,'warn'):''}${quiet?stat(quiet,'gone quiet','warn'):''}</div></header>${waits}<div class="tiles">${gs.map(tile).join('')}</div>`:'','');
+    paint(docs.length?`<header class="dash"><div><h1>All projects</h1><div class="meta">Updated ${rel(docs[0].d.updatedAt)}</div></div><div class="stats">${waiting.length?stat(waiting.length,'waiting on you','warn'):''}${stat(live.length,`thread${live.length===1?'':'s'} going`)}${stat(agents,`agent${agents===1?'':'s'} running`)}${quiet?stat(quiet,'gone quiet'):''}</div></header>${waits}<div class="tiles">${[...gs].sort((a,b)=>rank(a)-rank(b)).map(tile).join('')}</div>`:'','');
   };
   // One thread: its full card, under links to its project and to the dashboard.
   const thread=(gs,view)=>{
@@ -408,6 +436,10 @@ const wanted=()=>location.hash.slice(1);
     if(picking)save(picking,{name:$('pname').value.trim().slice(0,80)});
   });
   $('threads').addEventListener('click',async ev=>{
+    // A row's open state is kept only as the person sets it (a click, or Enter
+    // or Space, which click), so a redraw keeps it and a default never sticks.
+    const sm=ev.target.closest('summary[data-row]');
+    if(sm){opened.set(sm.dataset.row,!sm.parentElement.open);return;}
     const o=ev.target.closest('button.style');
     if(o){picking=picking===o.dataset.key?'':o.dataset.key;pickNote='';draw();return;}
     const p=ev.target.closest('.pick button');
