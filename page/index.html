@@ -93,6 +93,14 @@ const pctOf=d=>Math.max(0,Math.min(100,Number(d.pct)||0));
 // A document's project: its chan_ id, or none for a thread outside a project
 // (or a build from before 0.3.8). A view's name is the id after chan_, as a
 // link's #name holds letters, digits and hyphens only.
+// The thread a document is for (cmsg_…), or '' where it names none.
+const threadOf=d=>typeof d.thread==='string'&&/^cmsg_[A-Za-z0-9]+$/.test(d.thread)?d.thread:'';
+// A document a project's chat wrote for a thread at a refresh, not the thread itself.
+const isRefill=d=>d.source==='refresh';
+// One card per thread: where several documents name the same thread (its own
+// and a refresh's, or one per session of it), the newest stands for it. The
+// list comes newest first.
+const oneEach=list=>{const seen=new Set();return list.filter(x=>{const t=threadOf(x.d);if(!t)return true;if(seen.has(t))return false;seen.add(t);return true})};
 const keyOf=d=>{const id=d.project&&typeof d.project.id==='string'?d.project.id:'';return /^chan_[A-Za-z0-9]+$/.test(id)?id:''};
 const viewOf=key=>key?'p-'+key.slice(5):'no-project';
 // A thread's own view: #t- and its document's id, each character but a letter
@@ -210,7 +218,7 @@ const card=(d,id,tag)=>{
     return `<li class="${st}${s.agent?' agent':''}" style="padding-inline-start:${pad}px"><span class="m">${s.agent?'⤷':mark[st]}</span><span class="t">${esc(s.label)}</span><span class="n">${esc(s.note)}</span></li>`;
   }).join('');
   const finished=isDone(d)&&!isWaiting(d),stale=isStale(d);
-  const meta=(total?`${done} of ${total} steps done`:'')+(d.updatedAt?` · ${stale?'no update since':'updated'} ${esc(time(d.updatedAt))}`:'');
+  const meta=(total?`${done} of ${total} steps done`:'')+(d.updatedAt?` · ${stale?'no update since':isRefill(d)?'refreshed':'updated'} ${esc(time(d.updatedAt))}`:'');
   // A finished card, or one that stopped, can be cleared from the page.
   const clear=finished||stale||waitedLong(d)?`<button class="clear" data-id="${esc(id)}">Clear</button>`:'';
   return `<section${stale?' class="stale"':''}><header><div class="pct">${pct}%</div><div>${tag?`<span class="tag">${esc(tag)}</span>`:''}<h2>${esc(d.title||'Progress')}</h2></div><div class="meta">${meta}${clear?'<br>'+clear:''}</div></header>${waitBox(d)}<div class="bar"><div class="fill" style="width:${pct}%"></div></div><ol>${rows}</ol></section>`;
@@ -237,7 +245,8 @@ const wanted=()=>location.hash.slice(1);
   const t=setTimeout(()=>{$('empty').textContent='Still connecting. Progress appears here once the page can reach its data.'},10000);
   const db=await claude.use('db');
   if(!db){clearTimeout(t);$('empty').textContent='Live data is not available in this view.';return;}
-  let docs=[],loaded=false;
+  // all: every document, newest first; docs: one per thread, as the views show them.
+  let all=[],docs=[],loaded=false;
   // The project whose picker is open, and what its last save answered.
   // Whether the store has answered for project styles, so picks may start.
   let picking='',pickNote='',ready=false;
@@ -324,7 +333,9 @@ const wanted=()=>location.hash.slice(1);
   };
   // One thread: its full card, under links to its project and to the dashboard.
   const thread=(gs,view)=>{
-    const x=docs.find(x=>threadView(x.id)===view);
+    // A link to a document another stands in for opens the one shown for its thread.
+    const v=all.find(x=>threadView(x.id)===view);
+    const x=v&&(docs.includes(v)?v:docs.find(y=>threadOf(y.d)===threadOf(v.d)));
     const g=x&&gs.find(g=>g.docs.includes(x));
     document.title=`${x&&isWaiting(x.d)?'(1) ':''}${x?x.d.title||'Progress':'Thread'}: live progress`;
     $('empty').hidden=!!x;
@@ -343,7 +354,7 @@ const wanted=()=>location.hash.slice(1);
     project(gs.find(g=>viewOf(g.key)===view),view);
   };
   addEventListener('hashchange',()=>{picking='';pickNote='';draw();scrollTo(0,0)});
-  // Clear removes that thread's document; the thread writes a new one at its next update.
+  // Clear removes that thread's documents; the thread writes a new one at its next update.
   // A pick writes only the field it changed, one write after another per
   // project, so nothing a pick didn't touch is ever written from a stale view.
   const chain=new Map(),made=new Set();
@@ -379,14 +390,18 @@ const wanted=()=>location.hash.slice(1);
     }
     const b=ev.target.closest('button.clear');if(!b)return;
     b.disabled=true;b.textContent='Clearing…';
-    try{await db.doc('progress/'+b.dataset.id).delete();}
+    // Clear removes every document of that thread, so an older one doesn't take its place.
+    const x=all.find(x=>x.id===b.dataset.id),t=x?threadOf(x.d):'';
+    const ids=t?all.filter(y=>threadOf(y.d)===t).map(y=>y.id):[b.dataset.id];
+    try{await Promise.all(ids.map(id=>db.doc('progress/'+id).delete()));}
     catch(e){b.textContent=e&&e.code==='invalid_argument'?'Only the owner or an editor can clear':'Could not clear';}
   });
   // Cards turn stale by the clock alone, so draw again each minute.
   setInterval(()=>{if(docs.length)draw()},60*1000);
   db.collection('progress').onSnapshot(snap=>{
     clearTimeout(t);loaded=true;
-    docs=snap.docs.map(x=>({id:x.id,d:x.data()||{}})).sort((a,b)=>String(b.d.updatedAt||'').localeCompare(String(a.d.updatedAt||'')));
+    all=snap.docs.map(x=>({id:x.id,d:x.data()||{}})).sort((a,b)=>String(b.d.updatedAt||'').localeCompare(String(a.d.updatedAt||'')));
+    docs=oneEach(all);
     draw();
   },()=>{clearTimeout(t);$('empty').textContent='Could not read progress.'});
   // Each project's icon and color; the page draws without them until they arrive.
