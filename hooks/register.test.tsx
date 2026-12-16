@@ -1176,3 +1176,131 @@ test('a thread outside any project writes its page document with no project', { 
   expect(writes(calls)).toHaveLength(1)
   expect(writes(calls)[0]!.data).not.toHaveProperty('project')
 })
+
+// ---- waiting on the person ---------------------------------------------------
+
+const DECIDE = 'mcp__hearthbot__request_decision'
+const POST = 'mcp__hearthbot__post_message'
+
+// Wakes as a project thread gets them: the person's message, a decision they
+// picked, the coordinator passing on their words, and one that only reports.
+const personWake = `<wake reason="mention"><project id="chan_A1" type="project"><thread ts="cmsg_T1"><message trigger="true" from="human" trust="principal" author="Dana" id="cmsg_9">yes, go</message></thread></project></wake>`
+const decisionWake = `<wake reason="decision-answered"><project id="chan_A1" type="project"><thread ts="cmsg_T1"></thread></project></wake>`
+const citedWake = `<coordinator-relay><relay from="coordinator"><cited id="cmsg_8" author="user" name="Dana">the second one</cited><note>Dana picked.</note></relay></coordinator-relay><wake reason="relay"><project id="chan_A1" type="project"><thread ts="cmsg_T1"></thread></project></wake>`
+const statusWake = `<wake reason="thread-computer-status"><project id="chan_A1" type="project"><thread ts="cmsg_T1"></thread></project><system-note>status=linked</system-note></wake>`
+
+const waits = (calls: McpCall[]) =>
+  writes(calls).map(w => (w.op === 'merge' ? (w.data as { waiting?: unknown }).waiting : (w.data as { waiting?: unknown }).waiting ?? 'none'))
+
+test('a decision card is a wait until the person answers, and the page shows it', { options: { livePage: PAGE_ID } }, async ($, on) => {
+  const calls: McpCall[] = []
+  engine(on)
+  artifacts(on, calls)
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await $.prompt.submit({ text: personWake, wait: true, origin: { kind: 'projects-relay' } })
+  await $.tool.call(card('Job\n\n✱ One'))
+  await settle()
+  await $.tool.call({ tool: DECIDE, question: 'Which   layout\nshould it use?', options: [], recommended: 0 } as never)
+  await settle()
+  // A wake that only reports leaves the wait; the checklist carries it, and the thread.
+  await $.prompt.submit({ text: statusWake, wait: true, origin: { kind: 'projects-relay' } })
+  await $.tool.call(card('Job\n\n✓ One\n✱ Two'))
+  await settle()
+  await $.prompt.submit({ text: personWake, wait: true, origin: { kind: 'projects-relay' } })
+  await settle()
+  const w = writes(calls)
+  expect(w.map(x => x.op)).toEqual(['set', 'merge', 'set', 'merge'])
+  expect(w[0]!.data).not.toHaveProperty('waiting')
+  expect(w[0]!.data).toMatchObject({ thread: 'cmsg_T1' })
+  expect(w[1]!.data).toMatchObject({ waiting: { kind: 'decision', text: 'Which layout should it use?' } })
+  expect(typeof (w[1]!.data as { updatedAt?: unknown }).updatedAt).toBe('string')
+  expect(w[2]!.data).toMatchObject({ thread: 'cmsg_T1', waiting: { kind: 'decision' } })
+  expect(w[3]!.data).toMatchObject({ waiting: { __delete__: true } })
+  // Each write names the version the one before it made.
+  expect(w.map(x => x.ifVersion)).toEqual([undefined, 1, 2, 3])
+})
+
+test('a picked decision, the person’s words passed on, or taking the card back ends the wait', { options: { livePage: PAGE_ID } }, async ($, on) => {
+  const calls: McpCall[] = []
+  engine(on)
+  artifacts(on, calls)
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await $.tool.call(card('Job\n\n✱ One'))
+  for (const end of [decisionWake, citedWake, 'close']) {
+    await $.tool.call({ tool: DECIDE, question: 'Ship it?', options: [], recommended: 0 } as never)
+    if (end === 'close') await $.tool.call({ tool: 'mcp__hearthbot__close_decision', message_id: 'cmsg_5' } as never)
+    else await $.prompt.submit({ text: end, wait: true, origin: { kind: 'projects-relay' } })
+  }
+  await settle()
+  expect(waits(calls)).toEqual([
+    'none',
+    { kind: 'decision', text: 'Ship it?', since: expect.any(String) },
+    { __delete__: true },
+    { kind: 'decision', text: 'Ship it?', since: expect.any(String) },
+    { __delete__: true },
+    { kind: 'decision', text: 'Ship it?', since: expect.any(String) },
+    { __delete__: true },
+  ])
+})
+
+test('a reply that opens with a question is a wait; a question further down, in code or in a link is not', { options: { livePage: PAGE_ID } }, async ($, on) => {
+  const calls: McpCall[] = []
+  engine(on)
+  artifacts(on, calls)
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await $.tool.call(card('Job\n\n✱ One'))
+  await $.tool.call({ tool: POST, text: 'Done: the [PR](https://x.test/?a=1) is open, with `a?b`.\n\nWant me to add tests too?' } as never)
+  await settle()
+  expect(waits(calls)).toEqual(['none'])
+  await $.tool.call({ tool: POST, text: 'I need one thing. **Should the page keep finished threads?** Then I can go on.\n\nDetails below.' } as never)
+  await settle()
+  expect(waits(calls)[1]).toEqual({ kind: 'question', text: 'Should the page keep finished threads?', since: expect.any(String) })
+  // The same question again changes nothing on the page.
+  await $.tool.call({ tool: POST, text: 'Should the page keep finished threads?' } as never)
+  await settle()
+  expect(writes(calls)).toHaveLength(2)
+})
+
+test('a permission prompt is a wait while it is open, and the ask beneath it shows again after', { options: { livePage: PAGE_ID } }, async ($, on) => {
+  const calls: McpCall[] = []
+  engine(on)
+  artifacts(on, calls)
+  on('session.state', (_, e) => ({ status: e.status }))
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await $.tool.call(card('Job\n\n✱ One'))
+  await $.tool.call({ tool: POST, text: 'Can I merge it?' } as never)
+  await $.session.state({ status: 'busy' })
+  await $.session.state({ status: 'waiting', waitingFor: 'permission prompt' })
+  await $.session.state({ status: 'busy' })
+  await settle()
+  expect(waits(calls)).toEqual([
+    'none',
+    { kind: 'question', text: 'Can I merge it?', since: expect.any(String) },
+    { kind: 'permission', text: 'A permission prompt is open', since: expect.any(String) },
+    { kind: 'question', text: 'Can I merge it?', since: expect.any(String) },
+  ])
+})
+
+test('a wait before the first checklist update writes nothing until that update carries it', { options: { livePage: PAGE_ID } }, async ($, on) => {
+  const calls: McpCall[] = []
+  engine(on)
+  artifacts(on, calls)
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await $.tool.call({ tool: DECIDE, question: 'Start?', options: [], recommended: 0 } as never)
+  await settle()
+  expect(writes(calls)).toEqual([])
+  await $.tool.call(card('Job\n\n○ One'))
+  await settle()
+  expect(waits(calls)).toEqual([{ kind: 'decision', text: 'Start?', since: expect.any(String) }])
+})
+
+test('with no live page set, a wait writes nothing', async ($, on) => {
+  const calls: McpCall[] = []
+  engine(on)
+  artifacts(on, calls)
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await $.tool.call(card('Job\n\n✱ One'))
+  await $.tool.call({ tool: DECIDE, question: 'Start?', options: [], recommended: 0 } as never)
+  await settle()
+  expect(calls).toEqual([])
+})

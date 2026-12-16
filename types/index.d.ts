@@ -50,6 +50,25 @@ export type ChecklistState = {
   list: number
 }
 
+/** What a thread is waiting on its person for. */
+export type WaitKind = 'decision' | 'question' | 'permission'
+
+/** One thing a thread waits on, as the live page shows it. */
+export type Waiting = {
+  kind: WaitKind
+  /** The question or prompt, cut to a line's length; absent where none is known. */
+  text?: string
+  /** When the wait began, as an ISO time. */
+  since: string
+}
+
+/**
+ * A session's waits: what the thread asked its person (a decision card or a
+ * question), which only the person's next message ends, and what the engine
+ * holds the session for (a permission prompt), which ends when it moves on.
+ */
+export type WaitState = { asked?: Waiting; held?: Waiting }
+
 declare module 'claude-code' {
   interface PluginState {
     'task-progress': {
@@ -59,6 +78,8 @@ declare module 'claude-code' {
       checklist: Shaped<Record<string, ChecklistState>>
       pageVersion: Record<string, number>
       project: Record<string, { id: string; name?: string }>
+      thread: Record<string, string>
+      waiting: Record<string, WaitState>
     }
   }
 }
