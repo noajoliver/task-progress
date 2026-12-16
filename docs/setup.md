@@ -185,6 +185,44 @@ Plan three steps with the task list, give the first step two subtasks (metadata.
 
 The pane (or, while it's closed, the line above the prompt) should show the steps as nested bars, with the subagent under the first step. If it doesn't open, run `/task-progress`.
 
+## For a team (Team and Enterprise plans)
+
+On a Claude Team or Enterprise plan, an Owner can install the mod for everyone in the organization at once. Each member still keeps their own progress page: a shared team dashboard is planned, but not built yet.
+
+### Install it for everyone (Owner)
+
+1. On claude.ai, open **Organization settings**, then **Claude Code**, then **Managed settings**. This needs the Owner role.
+2. Add these keys to the JSON there and save:
+
+```json
+{
+  "extraKnownMarketplaces": {
+    "noajoliver": {
+      "source": { "source": "github", "repo": "noajoliver/task-progress" },
+      "autoUpdate": true
+    }
+  },
+  "enabledPlugins": {
+    "task-progress@noajoliver": true
+  }
+}
+```
+
+If the JSON already has either key, add these entries to it rather than a second copy of the key. The repository is public, so members need no GitHub access.
+
+Each member's Claude Code installs the mod at the start of their next session, and `autoUpdate` keeps it current. Per Anthropic's docs, managed settings reach Claude Code in a terminal, the desktop app's Code tab and cloud sessions, but not Cowork on a computer. They replace step 1 for every member.
+
+It isn't confirmed yet that project threads load a plugin installed this way, since they use the copy on each member's claude.ai account. Until it is, each member who uses project threads still does step 2.
+
+### What each member does
+
+Steps 2 to 6, as for anyone on their own: add the plugin to their claude.ai account, publish their own page if they want one, point their threads at it, and check it works.
+
+### Two things to leave out
+
+- **Don't set `TASK_PROGRESS_PAGE` in managed settings.** Managed settings override each member's own value, so every member's threads would write to one page. Only that page's owner and its Editors can write to it, so the other members' writes fail, and the page would show everyone's projects together.
+- **Don't share your page with the team as Editor.** An Editor can publish new code and new rules for the page and clear any card on it. To let teammates watch your threads, share it as Viewer. Everyone with access sees every project on it, so check before you share.
+
 ## When something is missing
 
 | What you see | Likely cause | What to do |
@@ -213,6 +251,10 @@ For your claude.ai account:
 For each cloud environment your projects use:
 
 - [ ] `TASK_PROGRESS_PAGE` set (step 4)
+
+For a team (Owner, once):
+
+- [ ] Plugin set in the organization's managed settings ("For a team")
 
 For each project:
 

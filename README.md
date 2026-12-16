@@ -133,6 +133,8 @@ Set in the plugin's config menu or under `pluginConfigs.task-progress` in settin
 
 New to the mod? [docs/setup.md](docs/setup.md) walks through the whole setup: each computer, your claude.ai account for project threads, the live page, and setting `TASK_PROGRESS_PAGE` locally and in cloud environments.
 
+On a Claude Team or Enterprise plan, an Owner can install it for the whole organization through managed settings: see [For a team](docs/setup.md#for-a-team-team-and-enterprise-plans).
+
 At the prompt of a Claude Code terminal session:
 
 ```
