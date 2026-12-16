@@ -2433,8 +2433,16 @@ test(
     await $.prompt.submit({ text: wake('chan_A1'), wait: true, origin: { kind: 'projects-relay' } })
     await $.tool.call(card('Job\n\n✱ One'))
     await settle()
-    expect(calls.filter(c => c.args.slug === TEAM_ID)).toEqual([])
-    expect(calls.filter(c => c.tool === 'db_whoami')).toEqual([])
+    // Its picks say it may once have been on, so the team page is checked
+    // once for its look, and nothing is written there.
+    expect(teamWrites(calls)).toEqual([])
+    expect(calls.filter(c => c.tool === 'db_get' && c.args.slug === TEAM_ID).map(c => c.args.path)).toEqual([
+      'people/u_me/projects/chan_A1',
+      'people/u_me/brands/chan_A1',
+    ])
+    await $.tool.call(card('Job\n\n✓ One'))
+    await settle()
+    expect(calls.filter(c => c.args.slug === TEAM_ID)).toHaveLength(3)
   },
 )
 
@@ -2488,14 +2496,16 @@ test(
     await $.tool.call(card('Job\n\n✓ One\n○ Two'))
     await settle()
     const team = teamWrites(calls)
-    expect(team.map(w => `${w.op} ${w.path}`).slice(4)).toEqual(['delete people/u_me/progress/sess_1'])
-    expect(team[4]!.ifVersion).toBe(2)
+    // The project's picks go too.
+    expect(team.map(w => `${w.op} ${w.path}`).slice(4)).toEqual(['delete people/u_me/projects/chan_A1', 'delete people/u_me/progress/sess_1'])
+    expect(team[5]!.ifVersion).toBe(2)
+    expect(docs.has(`${TEAM_ID} people/u_me/projects/chan_A1`)).toBe(false)
     expect(docs.has(`${TEAM_ID} people/u_me/progress/sess_1`)).toBe(false)
     // Off, later updates leave the team page alone.
     t += 60 * 1000
     await $.tool.call(card('Job\n\n✓ One\n✓ Two'))
     await settle()
-    expect(teamWrites(calls)).toHaveLength(5)
+    expect(teamWrites(calls)).toHaveLength(6)
   },
 )
 
@@ -2615,5 +2625,30 @@ test(
     expect(looks().map(w => w.path)).toEqual(['people/u_me/projects/chan_A1', 'people/u_me/brands/chan_A1', 'people/u_me/projects/chan_A1'])
     expect(looks()[2]!.data).toEqual({ team: true, icon: '📦' })
     expect(looks()[2]!.ifVersion).toBe(1)
+  },
+)
+
+test(
+  "a project's logo removed from the own page is taken back from the team page",
+  { options: { livePage: PAGE_ID, teamPage: TEAM_ID } },
+  async ($, on) => {
+    const calls: McpCall[] = []
+    let t = 1_800_000_000_000
+    engine(on, [], [], false, () => t)
+    const docs = twoPages(on, calls, {
+      'projects/chan_A1': { team: true },
+      'brands/chan_A1': { color: '#2f6fe4', updatedAt: '2026-12-16T00:00:00.000Z' },
+    })
+    await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+    await $.prompt.submit({ text: wake('chan_A1'), wait: true, origin: { kind: 'projects-relay' } })
+    await $.tool.call(card('Job\n\n✱ One'))
+    await settle()
+    expect(docs.has(`${TEAM_ID} people/u_me/brands/chan_A1`)).toBe(true)
+    docs.delete(`${PAGE_ID} brands/chan_A1`)
+    t += 61 * 1000
+    await $.tool.call(card('Job\n\n✓ One'))
+    await settle()
+    expect(docs.has(`${TEAM_ID} people/u_me/brands/chan_A1`)).toBe(false)
+    expect(docs.has(`${TEAM_ID} people/u_me/projects/chan_A1`)).toBe(true)
   },
 )

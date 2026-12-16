@@ -1185,6 +1185,7 @@ export type TeamState = {
   switches: Map<string, { at: number; on: boolean; looks: Looks }>
   wrote: Set<string>
   copied: Map<string, string>
+  cleaned: Set<string>
 }
 
 export const newTeamState = (): TeamState => ({
@@ -1193,6 +1194,7 @@ export const newTeamState = (): TeamState => ({
   switches: new Map(),
   wrote: new Set(),
   copied: new Map(),
+  cleaned: new Set(),
 })
 
 // A project's look on the thread's own page, as the team page takes it: its
@@ -1292,7 +1294,11 @@ async function writeTeam(
   if (link === '' || project === undefined) return 'off'
   const now = await $.clock.now()
   const { on, looks } = await teamSwitch($, option, project, personal, team, now)
-  if (!on && team.wrote.size === 0) return 'off'
+  // A project switched off, whose picks say it was once on the team page or
+  // never, has its look taken back once a run; nothing else to do when this
+  // run wrote nothing there.
+  const picked = looks.projects !== undefined
+  if (!on && team.wrote.size === 0 && (!picked || team.cleaned.has(project))) return 'off'
   const at = await pageAt($, link, team.cache)
   if (typeof at === 'string') return at
   if (team.member?.slug !== at.page.slug) {
@@ -1302,7 +1308,17 @@ async function writeTeam(
     team.member = { slug: at.page.slug, id }
   }
   const path = `people/${team.member.id}/${pageDocPath(await $.session.id())}`
+  const lookAt = (kind: 'projects' | 'brands') => `people/${team.member!.id}/${kind}/${project}`
   if (!on) {
+    // The project's look, from this run or an earlier one.
+    if (picked && !team.cleaned.has(project)) {
+      for (const kind of ['projects', 'brands'] as const) {
+        const gone = await takeBack($, at, link, team.cache, lookAt(kind))
+        if (gone.startsWith('failed')) return gone
+        team.copied.delete(`${at.page.slug} ${lookAt(kind)}`)
+      }
+      team.cleaned.add(project)
+    }
     if (!team.wrote.has(path)) return 'off'
     const gone = await writeAt($, link, { op: 'delete' }, team.cache, path)
     if (gone.startsWith('written') || (await clearedAt($, at, path))) {
@@ -1311,6 +1327,7 @@ async function writeTeam(
     }
     return gone
   }
+  team.cleaned.delete(project)
   // A wait changes the document already there, if there is one: an update
   // refused because it is gone (cleared on the page) is no failure, and never
   // brings the card back.
@@ -1338,18 +1355,40 @@ async function writeTeam(
   const wrote = await writeAt($, link, change, team.cache, path)
   if (!wrote.startsWith('written')) return wrote
   team.wrote.add(path)
-  // The project's look goes with it, written again only when it changed.
+  // The project's look goes with it, written again only when it changed; one
+  // gone from the own page is taken back.
   for (const kind of ['projects', 'brands'] as const) {
     const doc = looks[kind]
-    if (doc === undefined) continue
-    const at = `people/${team.member.id}/${kind}/${project}`
+    const key = `${at.page.slug} ${lookAt(kind)}`
+    if (doc === undefined) {
+      if (!team.copied.has(key)) continue
+      const gone = await takeBack($, at, link, team.cache, lookAt(kind))
+      if (gone.startsWith('failed')) return gone
+      team.copied.delete(key)
+      continue
+    }
     const text = JSON.stringify(doc)
-    if (team.copied.get(at) === text) continue
-    const copied = await writeAt($, link, { op: 'set', data: doc }, team.cache, at)
+    if (team.copied.get(key) === text) continue
+    const copied = await writeAt($, link, { op: 'set', data: doc }, team.cache, lookAt(kind))
     if (!copied.startsWith('written')) return copied
-    team.copied.set(at, text)
+    team.copied.set(key, text)
   }
   return wrote
+}
+
+// Deletes a document from a page where it is there; answers how it went.
+async function takeBack(
+  $: PageDollar,
+  at: { server: string; page: { slug: string } },
+  link: string,
+  cache: PageCache,
+  path: string,
+): Promise<string> {
+  const got = await $.mcp.call(at.server, 'db_get', { slug: at.page.slug, path })
+  if (got.isError) return `failed: db_get on ${at.server} refused: ${textOf(got).slice(0, 200)}`
+  if (/"exists"\s*:\s*false/.test(textOf(got))) return `gone: ${path}`
+  const gone = await writeAt($, link, { op: 'delete' }, cache, path)
+  return gone.startsWith('written') || (await clearedAt($, at, path)) ? `gone: ${path}` : gone
 }
 
 // ---- a project's own logo and color ------------------------------------------
