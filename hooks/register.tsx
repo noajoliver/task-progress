@@ -102,12 +102,12 @@ const waitingOf = atom(
 const NUDGE = `# Task progress pane
 
 The person follows this session in a live pane of progress bars built from your task list. The pane is empty unless you keep the list, so:
-- Before work that takes more than one step or covers more than one item (files, modules, sections, checks), create the task list first: one TaskCreate per item, before any other tool call. Do this even when the work looks small.
-- When an item has parts, create each part as its own task right after the item, with metadata {"parent": "<the item's task id>"}, so it nests under the item. Nest as deep as the work goes.
-- Set a task to in_progress with TaskUpdate when you start it, and to completed as soon as it is done, not all at the end.
+- A question you can answer without tool calls needs no task list.
+- Any other work with more than one step, or covering more than one item (files, modules, sections, checks), gets a task list: one task per step or item, created as soon as you know them and before you start on any of them. Finding them first (loading the task tools, listing files) is fine; reading or checking an item is working on it, so the list comes before that. Do this even when the work looks small. Use TaskCreate, or TodoWrite where the session has only that.
+- When a step or item has parts, create each part as its own task right after it, with metadata {"parent": "<its task id>"}, so it nests underneath. Nest as deep as the work goes.
+- Set a task to in_progress when you start it, and to completed as soon as it is done, not all at the end.
 - A step much larger or smaller than its siblings may carry metadata {"weight": <number>}; 1 is the default.
-- Set the task you are working on to in_progress before you spawn subagents for it; their work then nests under it.
-- A question you answer in one reply needs no task list.`
+- Set the task you are working on to in_progress before you spawn subagents for it; their work then nests under it.`
 
 // A project thread's checklist card: the one view of progress its person sees.
 // Its tool is the thread server's update_progress_checklist, whatever prefix the
