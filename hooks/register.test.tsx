@@ -1564,6 +1564,180 @@ test('a wait that changes while a checklist update is on its way is written as i
   expect(waits(calls).at(-1)).toEqual('none')
 })
 
+// A thread's process can end while it waits and start again for the next wake,
+// which reaches it before the mod has loaded: the wait comes back from the
+// transcript's kept values, and the answer is read from the transcript. Here
+// the wait is made in the run, and the next turn's wake goes unheard.
+const askRow = (tool: string, input: Record<string, unknown>, outcome: { text?: string; isError?: boolean } = { text: 'posted' }) => ({ role: 'assistant' as const, text: '', toolUses: [{ tool_use_id: 'tu', tool, input, ...outcome }] })
+const rows = (on: On, list: unknown[], reads: number[] = []) =>
+  on('session.messages', () => {
+    reads.push(1)
+    return { value: list as never }
+  })
+
+test("a wait kept from before a restart ends at the thread's next call when the transcript shows the person's answer", { options: { livePage: PAGE_ID } }, async ($, on) => {
+  const calls: McpCall[] = []
+  engine(on)
+  artifacts(on, calls)
+  rows(on, [
+    askRow(DECIDE, { question: 'Ship it?' }),
+    { role: 'user', text: '', toolUses: [], toolResults: [{ tool_use_id: 'tu', text: 'posted' }] },
+    // The answer's wake, which no hook heard.
+    { role: 'user', text: personWake, toolUses: [] },
+  ])
+  on('turn.start', () => ({ turnId: 't' }))
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await $.tool.call(card('Job\n\n✓ One'))
+  await $.tool.call({ tool: DECIDE, question: 'Ship it?', options: [], recommended: 0 } as never)
+  await $.turn.start({} as never)
+  await $.tool.call({ tool: POST, text: 'Merged.' } as never)
+  await settle()
+  expect(waits(calls)).toEqual(['none', { kind: 'decision', text: 'Ship it?', since: expect.any(String) }, { __delete__: true }])
+})
+
+test('a kept wait stands while the newest ask comes after the person last spoke, or a wake only reports', { options: { livePage: PAGE_ID } }, async ($, on) => {
+  const calls: McpCall[] = []
+  engine(on)
+  artifacts(on, calls)
+  rows(on, [
+    { role: 'user', text: personWake, toolUses: [] },
+    askRow(POST, { text: 'Which layout should it use?' }),
+    { role: 'user', text: statusWake, toolUses: [] },
+    // The person's words quoted in a tool's result are not theirs to this turn.
+    { role: 'user', text: '', toolUses: [], toolResults: [{ tool_use_id: 'x', text: personWake }] },
+  ])
+  on('turn.start', () => ({ turnId: 't' }))
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await $.tool.call(card('Job\n\n✓ One'))
+  await $.tool.call({ tool: POST, text: 'Which layout should it use?' } as never)
+  await $.turn.start({} as never)
+  await $.tool.call(card('Job\n\n✓ One\n✓ Two'))
+  await settle()
+  expect(waits(calls).at(-1)).toMatchObject({ kind: 'question', text: 'Which layout should it use?' })
+})
+
+test("while a wait stands the transcript is read at a turn's first call and at its replies, not after the turn asks", { options: { livePage: PAGE_ID } }, async ($, on) => {
+  const calls: McpCall[] = []
+  const reads: number[] = []
+  engine(on)
+  artifacts(on, calls)
+  on('turn.start', () => ({ turnId: 't' }))
+  rows(on, [askRow(DECIDE, { question: 'Ship it?' })], reads)
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  // No wait: nothing read.
+  await $.tool.call(card('Job\n\n✱ One'))
+  await $.tool.call({ tool: DECIDE, question: 'Ship it?', options: [], recommended: 0 } as never)
+  await $.tool.call({ tool: POST, text: 'Over to you.' } as never)
+  await settle()
+  // The project's name was looked up once; no wait was checked.
+  expect(reads).toHaveLength(1)
+  // A new turn whose wake no hook heard: read once, the wait standing.
+  await $.turn.start({} as never)
+  await $.tool.call(card('Job\n\n✓ One'))
+  await settle()
+  expect(reads).toHaveLength(2)
+  // Other calls read nothing more; a reply reads again, as an answer may have joined the turn.
+  await $.tool.call({ tool: 'Bash', command: 'ls' } as never)
+  await $.tool.call({ tool: POST, text: 'Still here.' } as never)
+  await settle()
+  expect(reads).toHaveLength(3)
+  expect(waits(calls).at(-1)).toMatchObject({ kind: 'decision', text: 'Ship it?' })
+})
+
+test('an ask refused, still in flight, or on a server not listed yet is read as the transcript holds it; a quoted wake answers nothing', { options: { livePage: PAGE_ID } }, async ($, on) => {
+  const calls: McpCall[] = []
+  let list: unknown[] = []
+  engine(on)
+  artifacts(on, calls)
+  on('turn.start', () => ({ turnId: 't' }))
+  on('session.messages', () => ({ value: list as never }))
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await $.tool.call(card('Job\n\n✓ One'))
+  await $.tool.call({ tool: DECIDE, question: 'Ship it?', options: [], recommended: 0 } as never)
+  // An ask on a server the tool list doesn't name yet still stands in front of an older answer.
+  list = [{ role: 'user', text: personWake, toolUses: [] }, askRow('mcp__threads__post_message', { text: 'Ship it?' })]
+  await $.turn.start({} as never)
+  await $.tool.call({ tool: POST, text: 'Waiting.' } as never)
+  // A reminder quoting a wake, a wake inside a line, and a summary quoting one on its own line answer nothing.
+  list = [
+    askRow(DECIDE, { question: 'Ship it?' }),
+    { role: 'user', text: `<system-reminder>\n${personWake}\n</system-reminder>\nsee ${personWake}`, toolUses: [] },
+    { role: 'user', text: `This session is being continued from an earlier conversation.\n${personWake}`, toolUses: [] },
+  ]
+  await $.turn.start({} as never)
+  await $.tool.call({ tool: POST, text: 'Waiting.' } as never)
+  await settle()
+  expect(waits(calls).at(-1)).toMatchObject({ kind: 'decision' })
+  // The answer beside a tool's result, behind an ask that was refused and one in flight, ends it.
+  list = [
+    askRow(DECIDE, { question: 'Ship it?' }),
+    { role: 'user', text: personWake, toolUses: [], toolResults: [{ tool_use_id: 'tu', text: 'posted' }] },
+    askRow(DECIDE, { question: 'Again?' }, { text: 'denied', isError: true }),
+    askRow(POST, { text: 'And now?' }, {}),
+  ]
+  await $.turn.start({} as never)
+  await $.tool.call({ tool: POST, text: 'Thanks.' } as never)
+  await settle()
+  expect(waits(calls).at(-1)).toEqual({ __delete__: true })
+})
+
+test("an answer far back in a long turn still ends the wait; a chat connector's question after it doesn't hide it", { options: { livePage: PAGE_ID } }, async ($, on) => {
+  const calls: McpCall[] = []
+  engine(on)
+  artifacts(on, calls, { tools: [DB_WRITE, CHECKLIST, POST, DECIDE, 'mcp__slack__post_message'] })
+  on('turn.start', () => ({ turnId: 't' }))
+  rows(on, [
+    askRow(DECIDE, { question: 'Ship it?' }),
+    { role: 'user', text: personWake, toolUses: [] },
+    askRow('mcp__slack__post_message', { text: 'Can someone review PR 12?' }),
+    ...Array.from({ length: 60 }, () => askRow('Bash', { command: 'ls' }, { text: 'ok' })),
+  ])
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await $.tool.call(card('Job\n\n✓ One'))
+  await $.tool.call({ tool: DECIDE, question: 'Ship it?', options: [], recommended: 0 } as never)
+  await $.turn.start({} as never)
+  await $.tool.call({ tool: POST, text: 'Merged.' } as never)
+  await settle()
+  expect(waits(calls).at(-1)).toEqual({ __delete__: true })
+})
+
+test('resolving the thread ends any wait; reopening it starts none', { options: { livePage: PAGE_ID } }, async ($, on) => {
+  const calls: McpCall[] = []
+  engine(on)
+  artifacts(on, calls)
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await $.tool.call(card('Job\n\n✓ One'))
+  await $.tool.call({ tool: POST, text: 'Did it show up on the page?' } as never)
+  await $.tool.call({ tool: 'mcp__hearthbot__set_thread_resolved', resolved: false } as never)
+  // Another thread's resolve is not this one's.
+  await $.tool.call({ tool: 'mcp__hearthbot__set_thread_resolved', resolved: true, thread_id: 'cmsg_other' } as never)
+  await $.tool.call({ tool: 'mcp__hearthbot__set_thread_resolved', resolved: true } as never)
+  await settle()
+  expect(waits(calls)).toEqual([
+    'none',
+    { kind: 'question', text: 'Did it show up on the page?', since: expect.any(String) },
+    { __delete__: true },
+  ])
+})
+
+test("a thread's wait, page, thread and project are kept with the conversation", { options: { livePage: PAGE_ID } }, async ($, on) => {
+  const calls: McpCall[] = []
+  const kept = new Map<string, unknown>()
+  engine(on)
+  artifacts(on, calls)
+  on('state.set', (_, e, next) => {
+    const w = e as { key: string; lasts?: string }
+    kept.set(w.key, w.lasts)
+    return next(e)
+  })
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await $.prompt.submit({ text: wake('chan_A1', 'Forms'), wait: true, origin: { kind: 'projects-relay' } })
+  await $.tool.call(card('Job\n\n✱ One'))
+  await $.tool.call({ tool: DECIDE, question: 'Ship it?', options: [], recommended: 0 } as never)
+  await settle()
+  for (const key of ['waiting', 'pageSent', 'thread', 'project']) expect([key, kept.get(key)]).toEqual([key, 'transcript'])
+})
+
 // ---- a project's own logo and color ------------------------------------------
 
 const LOGO_SVG = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 8 8"><rect width="8" height="8" fill="#e39a52"/></svg>'

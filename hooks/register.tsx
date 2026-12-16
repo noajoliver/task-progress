@@ -38,6 +38,11 @@ const pageVersion = atom(
   {} as Record<string, number>,
 )
 
+// The values below are kept with the conversation (lasts: 'transcript'), as
+// every write of them says: a project thread's process can end while it waits
+// on its person and start again for the next wake, which reaches it before the
+// mod has loaded. Lost, a wait it showed could never be taken down.
+
 // Each session's project, as its wakes named it: kept here and not in the
 // hooks' closure, since a reload sends no wake again.
 const projectOf = atom(
@@ -53,7 +58,42 @@ const threadOf = atom({ plugin: 'task-progress', key: 'thread' } as const, {} as
 // checklist update: their waits are written as they change.
 const pageSent = atom({ plugin: 'task-progress', key: 'pageSent' } as const, {} as Record<string, boolean>)
 
-// What each session waits on its person for, kept across a reload.
+// Kept values come back from the transcript file, which can be edited: a
+// project or thread read back is used only in the shape a wake gives it.
+const KEPT_PROJECT = /^chan_[A-Za-z0-9]+$/
+const KEPT_THREAD = /^cmsg_[A-Za-z0-9]+$/
+async function readProjects($: Pick<EngineInterface, 'state'>): Promise<Record<string, Project>> {
+  const all = await read($, projectOf)
+  return Object.fromEntries(
+    Object.entries(all)
+      .filter(([, p]) => KEPT_PROJECT.test(p?.id ?? '') && (p.name === undefined || typeof p.name === 'string'))
+      .map(([k, p]) => [k, p.name === undefined ? { id: p.id } : { id: p.id, name: p.name.slice(0, 80) }]),
+  )
+}
+// A wait read back: its kind, its text cut as an ask's is, and an ISO time;
+// anything else in it is dropped, and a wait not in that shape is none.
+const WAIT_KINDS: readonly string[] = ['decision', 'question', 'permission']
+const ISO_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z$/
+const keptWaiting = (w: unknown): Waiting | undefined => {
+  if (typeof w !== 'object' || w === null) return undefined
+  const { kind, text, since } = w as Record<string, unknown>
+  if (typeof kind !== 'string' || !WAIT_KINDS.includes(kind) || typeof since !== 'string' || !ISO_TIME.test(since))
+    return undefined
+  const line = typeof text === 'string' ? waitText(text) : undefined
+  return { kind: kind as WaitKind, ...(line === undefined ? {} : { text: line }), since }
+}
+const keptWait = (w: unknown): WaitState => {
+  const { asked, held } = typeof w === 'object' && w !== null ? (w as Record<string, unknown>) : {}
+  const a = keptWaiting(asked)
+  const h = keptWaiting(held)
+  return { ...(a === undefined ? {} : { asked: a }), ...(h === undefined ? {} : { held: h }) }
+}
+async function readThreads($: Pick<EngineInterface, 'state'>): Promise<Record<string, string>> {
+  const all = await read($, threadOf)
+  return Object.fromEntries(Object.entries(all).filter(([, t]) => KEPT_THREAD.test(String(t))))
+}
+
+// What each session waits on its person for, kept across a reload and a restart.
 const waitingOf = atom(
   { plugin: 'task-progress', key: 'waiting' } as const,
   {} as Record<string, WaitState>,
@@ -773,21 +813,26 @@ async function changeWait(
   const session = await $.session.id()
   let before: Waiting | undefined
   let after: Waiting | undefined
-  await update($, waitingOf, v => {
-    const was = v[session] ?? {}
-    const now = change(was)
-    before = shownWait(was)
-    after = shownWait(now)
-    const { [session]: _, ...rest } = v
-    const kept: WaitState = {
-      ...(now.asked === undefined ? {} : { asked: now.asked }),
-      ...(now.held === undefined ? {} : { held: now.held }),
-    }
-    return kept.asked === undefined && kept.held === undefined ? rest : { ...rest, [session]: kept }
-  })
+  await update(
+    $,
+    waitingOf,
+    v => {
+      const was = keptWait(v[session])
+      const now = change(was)
+      before = shownWait(was)
+      after = shownWait(now)
+      const { [session]: _, ...rest } = v
+      const kept: WaitState = {
+        ...(now.asked === undefined ? {} : { asked: now.asked }),
+        ...(now.held === undefined ? {} : { held: now.held }),
+      }
+      return kept.asked === undefined && kept.held === undefined ? rest : { ...rest, [session]: kept }
+    },
+    { lasts: 'transcript' },
+  )
   if (sameWait(before, after)) return undefined
   if ((await read($, pageSent))[session] !== true) return undefined
-  const project = (await read($, projectOf))[session]?.id
+  const project = (await readProjects($))[session]?.id
   const updatedAt = new Date(await $.clock.now()).toISOString()
   return {
     change: { op: 'update', data: { waiting: after ?? { __delete__: true }, updatedAt } },
@@ -801,7 +846,7 @@ async function withWait(
   session: string | undefined,
   doc: PageDoc,
 ): Promise<PageDoc> {
-  const shown = session === undefined ? undefined : shownWait((await read($, waitingOf).catch(() => undefined))?.[session])
+  const shown = session === undefined ? undefined : shownWait(keptWait((await read($, waitingOf).catch(() => undefined))?.[session]))
   return shown === undefined ? doc : { ...doc, waiting: { ...shown } }
 }
 
@@ -954,14 +999,21 @@ const questionIn = (text: string): string | undefined => {
 // The tools a thread asks with or takes an ask back with, by their name's end.
 // Only the thread server's count: the one with the checklist tool beside them,
 // so a message to another service (a chat connector's post_message) is no ask.
-const ASK_TOOL = /^(mcp__.+__)(?:request_decision|close_decision|post_message)$/
+// Resolving the thread takes back whatever it asked: it needs nothing more.
+const ASK_TOOL = /^(mcp__.+__)(?:request_decision|close_decision|post_message|set_thread_resolved)$/
 const askServer = (tool: string): string | undefined => ASK_TOOL.exec(tool)?.[1]
 const isThreadServer = (prefix: string, names: Iterable<string>): boolean =>
   `${prefix}update_progress_checklist` === KNOWN_CHECKLIST_TOOL ||
   [...names].includes(`${prefix}update_progress_checklist`)
 
-const askOf = (call: Record<string, unknown>): { kind: WaitKind; text?: string } | 'closed' | undefined => {
+const askOf = (
+  call: Record<string, unknown>,
+  ownThread?: string,
+): { kind: WaitKind; text?: string } | 'closed' | 'resolved' | undefined => {
   const tool = typeof call.tool === 'string' ? call.tool : ''
+  // Its own thread only: a call that names a thread may be for another.
+  if (tool.endsWith('__set_thread_resolved'))
+    return call.resolved === true && (call.thread_id === undefined || call.thread_id === ownThread) ? 'resolved' : undefined
   if (tool.endsWith('__request_decision'))
     return { kind: 'decision', text: typeof call.question === 'string' ? waitText(call.question) : undefined }
   if (tool.endsWith('__close_decision')) return 'closed'
@@ -992,6 +1044,89 @@ const fromPerson = (text: string, origin: string): boolean => {
     /<cited\b[^>]*\bauthor="user"/.test(text) ||
     (/decision/i.test(reason) && !/expire|close|withdraw|cancel/i.test(reason))
   )
+}
+
+// Whether the person has spoken since the thread last asked them, as the
+// transcript holds it, for a wait whose answer the mod may not have seen: the
+// answer's wake can start the thread's process again and reach it before the
+// mod has loaded. Read from the newest row back: a wake carrying the person's
+// word answers; the thread's own ask, met first, or neither in the rows read,
+// means the wait stands. Undefined when the transcript could not be read.
+// An ask counts by its shape, on the thread server or on one the tool list
+// doesn't name yet, so it still stands while that server connects; a server
+// listed without the checklist tool beside it (a chat connector) asks nothing.
+// One refused or still in flight does not count, as it made no wait. The
+// whole transcript is read (its newest 4096 rows), so an answer stays in
+// reach however many calls the turn made before the mod loaded. A wake counts
+// only as a row's own start, reminders left out first, so text that quotes one
+// (a reminder's example, a compaction's summary) answers nothing; a wake that
+// joined a running turn beside tool results still does.
+const REMINDER = /<system-reminder>[\s\S]*?<\/system-reminder>/g
+const WAKE_START = /^\s*<(?:wake|coordinator-relay|relay)[\s>]/
+const isAskUse = (
+  use: { tool?: unknown; input?: unknown; text?: unknown; isError?: unknown },
+  names: readonly string[],
+): boolean => {
+  if (typeof use.tool !== 'string') return false
+  const prefix = askServer(use.tool)
+  if (prefix === undefined) return false
+  if (names.some(n => n.startsWith(prefix)) && !isThreadServer(prefix, names)) return false
+  if (use.isError === true || use.text === undefined) return false
+  const input = typeof use.input === 'object' && use.input !== null ? (use.input as Record<string, unknown>) : {}
+  return typeof askOf({ ...input, tool: use.tool }) === 'object'
+}
+async function answeredInTranscript(
+  $: Pick<EngineInterface, 'session'>,
+  names: readonly string[],
+): Promise<boolean | undefined> {
+  const rows = await $.session.messages().catch(() => undefined)
+  if (!Array.isArray(rows)) return undefined
+  for (let i = rows.length - 1; i >= 0; i--) {
+    const row = rows[i]!
+    if (row.role === 'assistant') {
+      if ((row.toolUses ?? []).some(u => isAskUse(u, names))) return false
+    } else if (typeof row.text === 'string') {
+      const text = row.text.replace(REMINDER, ' ')
+      if (WAKE_START.test(text) && fromPerson(text, '')) return true
+    }
+  }
+  return false
+}
+
+// A wait the mod saw no answer to ends when the transcript shows one: held up
+// to it at the turn's first call, and again at each reply of the thread's
+// (`reply`), as an answer may join the turn unheard; never after the turn's
+// own ask (`turn`: 'checked' or 'asked' per session). A hold that this run's
+// engine never reported (`heldHere`) died with an earlier process and goes
+// too. Answers the page write its end calls for.
+async function settleAnswered(
+  $: WaitDollar,
+  turn: Map<string, 'checked' | 'asked'>,
+  heldHere: Set<string>,
+  reply: boolean,
+): Promise<{ change: PageChange; project?: string } | undefined> {
+  const session = await $.session.id()
+  const kept = keptWait((await read($, waitingOf))[session])
+  const staleHold = kept.held !== undefined && !heldHere.has(session)
+  const seen = turn.get(session)
+  const standing = kept.asked
+  let answered = false
+  if (standing === undefined) turn.set(session, 'checked')
+  else if (seen === undefined || (seen === 'checked' && reply)) {
+    const names = (await $.tool.list().catch(() => [])).map(t => t.name)
+    const found = await answeredInTranscript($, names)
+    if (found !== undefined) {
+      turn.set(session, 'checked')
+      answered = found
+    }
+  }
+  if (!answered && !staleHold) return undefined
+  // Only the ask that was found standing: one the turn made meanwhile, in a
+  // call running beside this one, stays; so does a hold reported meanwhile.
+  return changeWait($, w => ({
+    ...(answered && w.asked?.since === standing?.since && w.asked?.text === standing?.text ? {} : { asked: w.asked }),
+    ...(staleHold && !heldHere.has(session) ? {} : { held: w.held }),
+  }))
 }
 
 // What the engine holds the session for, as the page shows it: a permission
@@ -1710,6 +1845,18 @@ export const register: Register = (on, options) => {
   const nameFound = new Map<string, Project>()
   // How the last page write went, as said on a call result.
   let reportedOutcome = ''
+  // The sessions whose wait was held up to the transcript this turn: once a
+  // turn, and not after an ask of the turn's own.
+  const waitChecked = new Map<string, 'checked' | 'asked'>()
+  // The sessions whose engine reported a hold in this run.
+  const heldHere = new Set<string>()
+
+  // Each turn of the main loop starts with its wait unchecked: its wake may
+  // have reached the session where no hook heard it.
+  on('turn.start', async (_, e, next) => {
+    if (e.agentId === undefined) waitChecked.clear()
+    return next(e)
+  }).catch(($, e, next) => next(e))
 
   // Page writes go one after another, behind any still going.
   const queuePage = (work: () => Promise<string>): Promise<string> =>
@@ -1723,15 +1870,22 @@ export const register: Register = (on, options) => {
   on('prompt.submit', async ($, e, next) => {
     if (PROJECT_TAG.test(e.text)) {
       const session = await $.session.id()
-      await update($, projectOf, v => {
-        const learned = learnProject(v[session], e.text)
-        return learned === v[session] || learned === undefined ? v : { ...v, [session]: learned }
-      })
+      await update(
+        $,
+        projectOf,
+        v => {
+          const learned = learnProject(v[session], e.text)
+          return learned === v[session] || learned === undefined ? v : { ...v, [session]: learned }
+        },
+        { lasts: 'transcript' },
+      )
     }
     const thread = threadIn(e.text)
     if (thread !== undefined) {
       const session = await $.session.id()
-      await update($, threadOf, v => (v[session] === undefined ? { ...v, [session]: thread } : v))
+      await update($, threadOf, v => (v[session] === undefined ? { ...v, [session]: thread } : v), {
+        lasts: 'transcript',
+      })
     }
     if (fromPerson(e.text, e.origin.kind)) {
       try {
@@ -1750,8 +1904,9 @@ export const register: Register = (on, options) => {
   on('session.state', async ($, e, next) => {
     try {
       const at = new Date(await $.clock.now()).toISOString()
+      const by = e.status === 'waiting' ? HELD[e.waitingFor ?? ''] : undefined
+      if (by !== undefined) heldHere.add(await $.session.id())
       const wrote = await changeWait($, w => {
-        const by = e.status === 'waiting' ? HELD[e.waitingFor ?? ''] : undefined
         if (by === undefined) return { asked: w.asked }
         const held: Waiting = { ...by, since: at }
         return sameWait(w.held, held) ? w : { ...w, held }
@@ -1848,26 +2003,50 @@ export const register: Register = (on, options) => {
     }
 
     const call = e as Record<string, unknown>
+    // A wait kept from before this run or this turn: did the person answer it
+    // where no hook heard them? Every turn of a thread ends in a tool call, so
+    // it is checked before the thread's reply.
+    if (loop === MAIN) {
+      try {
+        const reply = askServer(String(call.tool)) !== undefined
+        const wrote = await settleAnswered($, waitChecked, heldHere, reply)
+        if (wrote !== undefined)
+          void queuePage(() => writePage($, wrote.change, livePageOption, wrote.project, pageCache))
+      } catch {
+        // Checked again at the next call.
+      }
+    }
     // A decision card, or a reply that asks a question, is a wait from the
-    // moment it went out; taking a decision card back ends it.
+    // moment it went out; taking a decision card back, or resolving the
+    // thread, ends it.
     const prefix = loop === MAIN ? askServer(String(call.tool)) : undefined
     const ask =
       prefix !== undefined &&
       isThreadServer(prefix, prefix === 'mcp__hearthbot__' ? [] : (await $.tool.list().catch(() => [])).map(t => t.name))
-        ? askOf(call)
+        ? askOf(
+            call,
+            call.thread_id === undefined
+              ? undefined
+              : await (async () => (await readThreads($).catch(() => undefined))?.[await $.session.id()])(),
+          )
         : undefined
     if (ask !== undefined) {
       const ran = await next(e)
       if (ran.deny !== undefined || ran.isError === true) return ran
       try {
         const at = new Date(await $.clock.now()).toISOString()
+        const session = await $.session.id()
         const wrote = await changeWait($, w =>
-          ask === 'closed'
-            ? w.asked?.kind === 'decision'
-              ? { held: w.held }
-              : w
-            : { ...w, asked: { kind: ask.kind, ...(ask.text === undefined ? {} : { text: ask.text }), since: at } },
+          ask === 'resolved'
+            ? { held: w.held }
+            : ask === 'closed'
+              ? w.asked?.kind === 'decision'
+                ? { held: w.held }
+                : w
+              : { ...w, asked: { kind: ask.kind, ...(ask.text === undefined ? {} : { text: ask.text }), since: at } },
         )
+        // The turn's own ask: its answer comes in a later turn.
+        if (typeof ask === 'object') waitChecked.set(session, 'asked')
         if (wrote !== undefined)
           void queuePage(() => writePage($, wrote.change, livePageOption, wrote.project, pageCache))
       } catch {
@@ -1919,13 +2098,15 @@ export const register: Register = (on, options) => {
       const session = await $.session.id().catch(() => undefined)
       const mine = <T,>(v: Record<string, T> | undefined): T | undefined =>
         session === undefined ? undefined : v?.[session]
-      const known = mine(await read($, projectOf).catch(() => undefined))
-      const thread = mine(await read($, threadOf).catch(() => undefined))
+      const known = mine(await readProjects($).catch(() => undefined))
+      const thread = mine(await readThreads($).catch(() => undefined))
       // From here a wait's change is queued for the page too; this document
       // reads the wait when its turn to be written comes, so neither one
       // written before it is overwritten with an older wait.
       if (session !== undefined)
-        await update($, pageSent, v => (v[session] === true ? v : { ...v, [session]: true })).catch(() => undefined)
+        await update($, pageSent, v => (v[session] === true ? v : { ...v, [session]: true }), {
+          lasts: 'transcript',
+        }).catch(() => undefined)
       // A project with no name yet, or none known: the transcript is read for
       // it inside the page's queue, so the call waits no longer than PAGE_WAIT,
       // and once a run, once a read has answered. With no page set nothing is
@@ -1933,7 +2114,7 @@ export const register: Register = (on, options) => {
       const named = async (): Promise<Project | undefined> => {
         if (session === undefined) return known
         // Read again in the queue: a job ahead of this one may have found it.
-        const stored = mine(await read($, projectOf).catch(() => undefined))
+        const stored = mine(await readProjects($).catch(() => undefined))
         const current = mergeProject(mergeProject(stored, known), nameFound.get(session))
         if (current?.name !== undefined || nameSought.has(session)) return current
         if ((await pageSettingOf($, livePageOption)) === '') return current
@@ -1944,10 +2125,15 @@ export const register: Register = (on, options) => {
         if (found === undefined || found === current) return current
         // Kept for the run too, should the stored copy not take it.
         nameFound.set(session, found)
-        await update($, projectOf, v => {
-          const kept = mergeProject(v[session], found)
-          return kept === v[session] || kept === undefined ? v : { ...v, [session]: kept }
-        }).catch(() => undefined)
+        await update(
+          $,
+          projectOf,
+          v => {
+            const kept = mergeProject(v[session], found)
+            return kept === v[session] || kept === undefined ? v : { ...v, [session]: kept }
+          },
+          { lasts: 'transcript' },
+        ).catch(() => undefined)
         return found
       }
       const work = queuePage(async () => {
