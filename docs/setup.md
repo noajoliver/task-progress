@@ -108,7 +108,7 @@ Cloud threads read the variable from their project's cloud environment. Each env
 
 Threads that start after the change pick it up. Only the environment's owner can change it; an organization's shared environment is changed by an admin in the organization's settings.
 
-## 5. Pin each project's view (optional)
+## 5. Give each project its view (optional)
 
 Each project has its own view of the page: the page link with `#p-` and the project's id (the part after `chan_`) added.
 
@@ -116,7 +116,15 @@ Each project has its own view of the page: the page link with `#p-` and the proj
 https://claude.ai/artifact/<id>#p-<project id without chan_>
 ```
 
-To find a project's id, ask Claude in a thread of that project. Pin the view in the project's chat, or add it to the project's instructions so Claude includes it when it starts work.
+The easiest way to keep that link in front of you is to have the project's chat post it whenever it starts work in a thread. Paste this into each project's chat, with your page's link in place of `<page link>`:
+
+```
+Please add this to the project instructions: "Whenever a new round of thread work starts, include the Thread progress page link for this project's view in the project chat acknowledgement. Don't mirror thread progress cards in the project chat." For the link, use <page link>#p- followed by this project's id without the chan_ prefix, and write the full address into the instructions. Then reply with the exact link you'll use.
+```
+
+Claude works out the project's id, writes the rule with the full link into the project's instructions, and shows you the link. Open it once to check that it shows only that project. The second sentence keeps the chat from copying each thread's checklist card into it, since the page already shows them.
+
+Project instructions are the place for this rule, because the project's chat reads them. A repository's `CLAUDE.md` is read by the threads that work in it, and it hasn't been confirmed that the project's chat reads it too. It is also shared with everyone who uses the repo, while the link is yours. You can also simply pin the view's link in the project's chat.
 
 ## 6. Check it works
 
@@ -208,5 +216,5 @@ For each cloud environment your projects use:
 
 For each project:
 
-- [ ] View pinned in its chat (step 5)
+- [ ] Rule with its view's link added to its project instructions, or the link pinned (step 5)
 - [ ] The checklist test prompt passes in a new thread (step 6)
