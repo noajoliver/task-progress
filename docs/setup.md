@@ -187,7 +187,7 @@ The pane (or, while it's closed, the line above the prompt) should show the step
 
 ## For a team (Team and Enterprise plans)
 
-On a Claude Team or Enterprise plan, an Owner can install the mod for everyone in the organization at once. Each member still keeps their own progress page. The page for a shared team dashboard is ready (see "A team page" in the README), but threads don't write to it yet.
+On a Claude Team or Enterprise plan, an Owner can install the mod for everyone in the organization at once. Each member keeps their own progress page, and a team page can roll up the projects each member chooses to share.
 
 ### Install it for everyone (Owner)
 
@@ -214,13 +214,32 @@ Each member's Claude Code installs the mod at the start of their next session, a
 
 It isn't confirmed yet that project threads load a plugin installed this way, since they use the copy on each member's claude.ai account. Until it is, each member who uses project threads still does step 2.
 
+### A team dashboard (Owner)
+
+1. Ask Claude in any thread or chat:
+
+   ```
+   Publish page/index.html from github.com/noajoliver/task-progress as an artifact of mine named "Team progress", with a database and the user capability as the task-progress README's "A team page" section declares them.
+   ```
+
+2. On the page, open **Share** and share it with your organization as **Contributor**.
+3. In managed settings, add the page's link to `env`, beside the keys above:
+
+```json
+{ "env": { "TASK_PROGRESS_TEAM_PAGE": "https://claude.ai/artifact/<id>" } }
+```
+
+Each member then switches on the projects they want on it (below). Nothing reaches the team page otherwise.
+
 ### What each member does
 
-Steps 2 to 6, as for anyone on their own: add the plugin to their claude.ai account, publish their own page if they want one, point their threads at it, and check it works.
+Steps 2 to 6, as for anyone on their own: add the plugin to their claude.ai account, publish their own page, point their threads at it, and check it works. Then, for each project to share, open its view on their own page, click **Name, icon and color** and **Show it on the team page**. Its threads start writing to the team page within a minute.
+
+If managed settings don't reach where a member's threads run, they set `TASK_PROGRESS_TEAM_PAGE` themselves, as in step 4.
 
 ### Two things to leave out
 
-- **Don't set `TASK_PROGRESS_PAGE` in managed settings.** Managed settings override each member's own value, so every member's threads would write to one page. Only that page's owner and its Editors can write to it, so the other members' writes fail, and the page would show everyone's projects together.
+- **Don't set `TASK_PROGRESS_PAGE` in managed settings** (`TASK_PROGRESS_TEAM_PAGE` is the one for the team page). Managed settings override each member's own value, so every member's threads would write to one page. Only that page's owner and its Editors can write to it, so the other members' writes fail, and the page would show everyone's projects together.
 - **Don't share your page with the team as Editor.** An Editor can publish new code and new rules for the page and clear any card on it. To let teammates watch your threads, share it as Viewer. Everyone with access sees every project on it, so check before you share.
 
 ## When something is missing
