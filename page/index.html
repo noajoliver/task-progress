@@ -56,6 +56,9 @@ a.tl{display:block;color:inherit;text-decoration:none;padding:6px 8px;margin:0 -
 .tl .bar{margin:6px 0 0;height:6px;border-radius:3px;overflow:hidden}.tl .fill{background:var(--accent,var(--ink))}.tl.stale{opacity:.6}.tl.stale .on,.tl.stale .fill{background:var(--grey)}
 .tq{display:block;font-size:13px;color:var(--grey);margin-top:4px}
 .tf{font-size:13px;color:var(--grey);border-top:1px solid var(--line);padding-top:10px;text-decoration:none}a.tf:hover,a.tf:focus-visible{color:var(--ink);text-decoration:underline}
+.wait{border-inline-start:6px solid var(--warn);background:var(--tile);padding:12px 16px;margin:16px 0 0;border-radius:4px}.wait b{color:var(--warn)}.wait p{margin:4px 0 0}.wait .when{color:var(--grey);font-size:14px}.wait a{color:var(--ink);font-weight:600;margin-inline-end:16px}
+.waits{background:var(--tile);border-inline-start:6px solid var(--warn);border-radius:12px;padding:16px 20px;margin-bottom:28px}.waits h3{color:var(--warn);margin-bottom:8px}.waits ul{list-style:none;margin:0;padding:0}.waits li{display:block;padding:10px 0;border-bottom:1px solid var(--line)}.waits li:last-child{border-bottom:0}.waits .wt{font-weight:600}.waits .wq{display:block;margin-top:2px}.waits .wa{display:flex;flex-wrap:wrap;gap:4px 16px;font-size:14px;margin-top:4px}.waits .wa a{color:var(--ink);font-weight:600}.waits .when{color:var(--grey)}
+.chip{color:var(--warn);font-weight:600}
 @media(prefers-reduced-motion:reduce){.fill,.ring .arc{transition:none}}
 </style></head><body>
 <main>
@@ -72,7 +75,20 @@ const time=t=>{const d=new Date(t);return isNaN(d)?'':d.toLocaleString([],{month
 const isDone=d=>{const t=Number(d.total)||0;return t>0?(Number(d.done)||0)>=t:(Number(d.pct)||0)>=100};
 // A thread that stopped short of done with no update for 30 minutes is shown
 // as stopped: its last state stays, greyed, so a lost thread doesn't look busy.
-const isStale=d=>!isDone(d)&&Date.now()-new Date(d.updatedAt).getTime()>30*60*1000;
+// A thread waiting on its person is never greyed: it is the one to look at.
+const isWaiting=d=>!!(d.waiting&&typeof d.waiting==='object'&&typeof d.waiting.kind==='string');
+const isStale=d=>!isWaiting(d)&&!isDone(d)&&Date.now()-new Date(d.updatedAt).getTime()>30*60*1000;
+// How long a thread has waited, for the Clear button: one waiting 30 minutes
+// may have ended without a word.
+const waitedLong=d=>isWaiting(d)&&Date.now()-new Date(d.waiting.since||d.updatedAt).getTime()>30*60*1000;
+const WAIT={decision:'Needs your decision',question:'Asked you a question',permission:'Waiting for your permission'};
+const waitLabel=d=>WAIT[d.waiting.kind]||'Waiting on you';
+// The thread in the Projects app, where a wait is answered: its project's id
+// and the thread's own, both as the thread's wakes named them.
+const threadLink=d=>{const k=keyOf(d),t=typeof d.thread==='string'?d.thread:'';return k&&/^cmsg_[A-Za-z0-9]+$/.test(t)?`https://claude.ai/code/project/${k}?thread=${t}`:''};
+// The tab's title counts the threads waiting, so a waiting thread shows from another tab.
+const badgeCount=list=>{const n=list.filter(x=>isWaiting(x.d)).length;return n?`(${n}) `:''};
+const openLink=d=>{const u=threadLink(d);return u?`<a href="${esc(u)}" target="_blank" rel="noopener">Open thread</a>`:''};
 const pctOf=d=>Math.max(0,Math.min(100,Number(d.pct)||0));
 // A document's project: its chan_ id, or none for a thread outside a project
 // (or a build from before 0.3.8). A view's name is the id after chan_, as a
@@ -182,6 +198,8 @@ const svg=name=>`<svg viewBox="0 0 256 256" fill="currentColor" aria-hidden="tru
 // A project with no icon set shows the Projects icon in its color; one with neither shows nothing.
 const badge=key=>{const s=styleOf(key);return s.icon||s.color?`<span class="pi" style="--pc:${s.color?COLORS[s.color]:'var(--grey)'}">${svg(s.icon||'Projects')}</span>`:''};
 const accent=key=>{const c=styleOf(key).color;return c?` style="--accent:${COLORS[c]}"`:''};
+// What a waiting thread asks, above its bar.
+const waitBox=d=>isWaiting(d)?`<div class="wait" role="status"><b>${esc(waitLabel(d))}</b>${d.waiting.since?` <span class="when">· since ${esc(time(d.waiting.since))}</span>`:''}${d.waiting.text?`<p>${esc(d.waiting.text)}</p>`:''}${openLink(d)?`<p>${openLink(d)}</p>`:''}</div>`:'';
 const card=(d,id,tag)=>{
   const steps=Array.isArray(d.steps)?d.steps:[];
   const pct=pctOf(d);
@@ -191,11 +209,11 @@ const card=(d,id,tag)=>{
     const pad=(Number(s.depth)||0)*24;
     return `<li class="${st}${s.agent?' agent':''}" style="padding-inline-start:${pad}px"><span class="m">${s.agent?'⤷':mark[st]}</span><span class="t">${esc(s.label)}</span><span class="n">${esc(s.note)}</span></li>`;
   }).join('');
-  const finished=isDone(d),stale=isStale(d);
+  const finished=isDone(d)&&!isWaiting(d),stale=isStale(d);
   const meta=(total?`${done} of ${total} steps done`:'')+(d.updatedAt?` · ${stale?'no update since':'updated'} ${esc(time(d.updatedAt))}`:'');
   // A finished card, or one that stopped, can be cleared from the page.
-  const clear=finished||stale?`<button class="clear" data-id="${esc(id)}">Clear</button>`:'';
-  return `<section${stale?' class="stale"':''}><header><div class="pct">${pct}%</div><div>${tag?`<span class="tag">${esc(tag)}</span>`:''}<h2>${esc(d.title||'Progress')}</h2></div><div class="meta">${meta}${clear?'<br>'+clear:''}</div></header><div class="bar"><div class="fill" style="width:${pct}%"></div></div><ol>${rows}</ol></section>`;
+  const clear=finished||stale||waitedLong(d)?`<button class="clear" data-id="${esc(id)}">Clear</button>`:'';
+  return `<section${stale?' class="stale"':''}><header><div class="pct">${pct}%</div><div>${tag?`<span class="tag">${esc(tag)}</span>`:''}<h2>${esc(d.title||'Progress')}</h2></div><div class="meta">${meta}${clear?'<br>'+clear:''}</div></header>${waitBox(d)}<div class="bar"><div class="fill" style="width:${pct}%"></div></div><ol>${rows}</ol></section>`;
 };
 // Every project on the page, newest update first, each with its threads and a
 // name: the one its newest named document gives, else its id.
@@ -240,9 +258,10 @@ const wanted=()=>location.hash.slice(1);
   // One project: every thread still going (the newest 12), then the one that finished last.
   const project=(g,view)=>{
     const mine=g?g.docs:[];
-    const active=mine.filter(x=>!isDone(x.d)).slice(0,12);
-    const finished=mine.find(x=>isDone(x.d));
-    document.title=`${g?g.name:'Project'}: live progress`;
+    // A thread waiting on its person comes first, finished or not.
+    const active=[...mine.filter(x=>isWaiting(x.d)),...mine.filter(x=>!isWaiting(x.d)&&!isDone(x.d))].slice(0,12);
+    const finished=mine.find(x=>isDone(x.d)&&!isWaiting(x.d));
+    document.title=`${badgeCount(mine)}${g?g.name:'Project'}: live progress`;
     $('empty').hidden=mine.length>0;
     $('empty').textContent='No progress yet. A thread of this project shows up here at its first checklist update.';
     // A project's own view can set its icon and color; the threads outside a project have none.
@@ -271,17 +290,23 @@ const wanted=()=>location.hash.slice(1);
     if(!l.length||l.length>24)return `<div class="bar"><div class="fill" style="width:${pctOf(d)}%"></div></div>`;
     return `<div class="segs" aria-hidden="true">${l.map(s=>`<span class="${s.state==='done'||s.state==='stopped'?'on':s.state==='active'&&live?'now':''}"></span>`).join('')}</div>`};
   const line=x=>{const d=x.d,st=isStale(d),fin=isDone(d),{done,total}=steps(d);
-    return `<a class="tl${st?' stale':''}" href="#${threadView(x.id)}"><span class="tt"><span>${esc(d.title||'Progress')}</span><span class="tc">${fin?'finished':total?`${done}/${total}`:pctOf(d)+'%'}</span></span>${segs(d,!st&&!fin)}${st?`<small class="tq">No update since ${esc(time(d.updatedAt))}</small>`:''}</a>`};
+    return `<a class="tl${st?' stale':''}" href="#${threadView(x.id)}"><span class="tt"><span>${esc(d.title||'Progress')}</span><span class="tc">${isWaiting(d)?'<span class="chip">Waiting on you</span> · ':''}${fin?'finished':total?`${done}/${total}`:pctOf(d)+'%'}</span></span>${segs(d,!st&&!fin)}${st?`<small class="tq">No update since ${esc(time(d.updatedAt))}</small>`:''}</a>`};
   const ring=(p,quiet)=>`<div class="ring${quiet?' quiet':''}"><svg viewBox="0 0 36 36" aria-hidden="true"><circle cx="18" cy="18" r="15.5"/><circle class="arc" cx="18" cy="18" r="15.5" pathLength="100" stroke-dasharray="${p} 100"/></svg><span>${p}%</span></div>`;
   const dashboard=gs=>{
-    document.title='All projects: live progress';
+    document.title=`${badgeCount(docs)}All projects: live progress`;
     const live=docs.filter(x=>!isDone(x.d)&&!isStale(x.d));
     const all=figure(live);
     const agents=live.reduce((n,x)=>n+running(x.d),0);
     const quiet=docs.filter(x=>isStale(x.d)).length;
+    // Every thread waiting on its person, across projects, above the tiles.
+    const waiting=docs.filter(x=>isWaiting(x.d));
+    const gname=x=>{const g=gs.find(g=>g.docs.includes(x));return g?`${badge(g.key)}${esc(g.name)} · `:''};
+    const waits=waiting.length?`<section class="waits" aria-label="Waiting on you"><h3>Waiting on you · ${waiting.length}</h3><ul>${waiting.map(x=>{const d=x.d;
+      return `<li><span class="wt">${gname(x)}${esc(d.title||'Progress')}</span><span class="wq"><b class="chip">${esc(waitLabel(d))}</b>${d.waiting.text?`: ${esc(d.waiting.text)}`:''}</span><span class="wa">${openLink(d)}<a href="#${threadView(x.id)}">Progress</a>${d.waiting.since?`<span class="when">since ${esc(time(d.waiting.since))}</span>`:''}</span></li>`}).join('')}</ul></section>`:'';
     const tile=g=>{
-      const going=g.docs.filter(x=>!isDone(x.d));
-      const last=g.docs.find(x=>isDone(x.d));
+      // A thread waiting on its person stays listed, finished or not.
+      const going=g.docs.filter(x=>!isDone(x.d)||isWaiting(x.d));
+      const last=g.docs.find(x=>isDone(x.d)&&!isWaiting(x.d));
       const on=going.filter(x=>!isStale(x.d));
       // The ring counts the threads still going, as the figure above does;
       // a project whose threads have all gone quiet counts those, greyed.
@@ -295,13 +320,13 @@ const wanted=()=>location.hash.slice(1);
     const stat=(n,w,cls)=>`<div class="stat${cls?' '+cls:''}"><b>${n}</b><span>${w}</span></div>`;
     $('empty').hidden=docs.length>0;
     $('empty').textContent='No progress yet. A thread shows up here at its first checklist update.';
-    paint(docs.length?`<header class="dash"><div><h2>All projects</h2><div class="meta">Updated ${esc(time(docs[0].d.updatedAt))}</div></div><div class="stats">${live.length?stat(all.pct+'%',all.total?`${all.done} of ${all.total} steps`:'done so far'):stat('–','nothing going')}${stat(live.length,`thread${live.length===1?'':'s'} going`)}${stat(agents,`agent${agents===1?'':'s'} running`)}${quiet?stat(quiet,'gone quiet','warn'):''}</div></header><div class="tiles">${gs.map(tile).join('')}</div>`:'','');
+    paint(docs.length?`<header class="dash"><div><h2>All projects</h2><div class="meta">Updated ${esc(time(docs[0].d.updatedAt))}</div></div><div class="stats">${live.length?stat(all.pct+'%',all.total?`${all.done} of ${all.total} steps`:'done so far'):stat('–','nothing going')}${stat(live.length,`thread${live.length===1?'':'s'} going`)}${stat(agents,`agent${agents===1?'':'s'} running`)}${waiting.length?stat(waiting.length,`waiting on you`,'warn'):''}${quiet?stat(quiet,'gone quiet','warn'):''}</div></header>${waits}<div class="tiles">${gs.map(tile).join('')}</div>`:'','');
   };
   // One thread: its full card, under links to its project and to the dashboard.
   const thread=(gs,view)=>{
     const x=docs.find(x=>threadView(x.id)===view);
     const g=x&&gs.find(g=>g.docs.includes(x));
-    document.title=`${x?x.d.title||'Progress':'Thread'}: live progress`;
+    document.title=`${x&&isWaiting(x.d)?'(1) ':''}${x?x.d.title||'Progress':'Thread'}: live progress`;
     $('empty').hidden=!!x;
     $('empty').textContent='This thread is no longer on the page: it was cleared.';
     paint(`<div class="top">${g?`<a href="#${viewOf(g.key)}">${badge(g.key)}${esc(g.name)}</a>`:'<span></span>'}<a href="#all">All projects</a></div>`+(x?card(x.d,x.id):''),g?g.key:'');

@@ -1,7 +1,17 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
-import type { Activity, AgentNode, ChecklistState, Model, TaskNode, TaskStatus } from '../types'
+import type {
+  Activity,
+  AgentNode,
+  ChecklistState,
+  Model,
+  TaskNode,
+  TaskStatus,
+  WaitKind,
+  WaitState,
+  Waiting,
+} from '../types'
 
 const PANE = 'task-progress'
 const TITLE = 'Progress'
@@ -33,6 +43,20 @@ const pageVersion = atom(
 const projectOf = atom(
   { plugin: 'task-progress', key: 'project' } as const,
   {} as Record<string, { id: string; name?: string }>,
+)
+
+// Each session's thread, as its wakes named it (<thread ts="cmsg_…">), so the
+// page can link to it.
+const threadOf = atom({ plugin: 'task-progress', key: 'thread' } as const, {} as Record<string, string>)
+
+// The sessions that have queued their document for the page, at their first
+// checklist update: their waits are written as they change.
+const pageSent = atom({ plugin: 'task-progress', key: 'pageSent' } as const, {} as Record<string, boolean>)
+
+// What each session waits on its person for, kept across a reload.
+const waitingOf = atom(
+  { plugin: 'task-progress', key: 'waiting' } as const,
+  {} as Record<string, WaitState>,
 )
 
 const NUDGE = `# Task progress pane
@@ -648,6 +672,10 @@ type PageDoc = {
   title: string
   // Absent outside a project thread, and on documents from before 0.3.8.
   project?: Project
+  // The thread's id in its project (cmsg_…), when a wake named it.
+  thread?: string
+  // What the thread waits on its person for; absent while it waits on nothing.
+  waiting?: Waiting
   updatedAt: string
   pct: number
   done: number
@@ -676,6 +704,7 @@ const pageDoc = (
   ids: readonly string[],
   now: number,
   project?: Project,
+  extra: { thread?: string; waiting?: Waiting } = {},
 ): PageDoc => {
   const mine = subtree(m, ids)
   const { count, doneCount, closed } = leafCounts(list)
@@ -704,6 +733,8 @@ const pageDoc = (
   return {
     title: list.header !== '' ? list.header : (list.steps[0]?.subject ?? 'Progress'),
     ...(project === undefined ? {} : { project: { ...project } }),
+    ...(extra.thread === undefined ? {} : { thread: extra.thread }),
+    ...(extra.waiting === undefined ? {} : { waiting: { ...extra.waiting } }),
     updatedAt: new Date(now).toISOString(),
     pct,
     done: doneCount,
@@ -727,6 +758,52 @@ const pickPageServer = (names: Iterable<string>): string | undefined =>
 
 // What the page writer uses of a hook's $.
 type PageDollar = Pick<EngineInterface, 'env' | 'tool' | 'mcp' | 'session' | 'state'>
+
+// What a wait's change uses of a hook's $.
+type WaitDollar = PageDollar & Pick<EngineInterface, 'clock'>
+
+// A wait begun or ended: kept for the session. Answers the page write it
+// calls for, a change of the waiting field alone, where the wait shown changed
+// and this session has sent its document to the page (at its first checklist
+// update; the write queues behind that one); until then, that update carries it.
+async function changeWait(
+  $: WaitDollar,
+  change: (w: WaitState) => WaitState,
+): Promise<{ change: PageChange; project?: string } | undefined> {
+  const session = await $.session.id()
+  let before: Waiting | undefined
+  let after: Waiting | undefined
+  await update($, waitingOf, v => {
+    const was = v[session] ?? {}
+    const now = change(was)
+    before = shownWait(was)
+    after = shownWait(now)
+    const { [session]: _, ...rest } = v
+    const kept: WaitState = {
+      ...(now.asked === undefined ? {} : { asked: now.asked }),
+      ...(now.held === undefined ? {} : { held: now.held }),
+    }
+    return kept.asked === undefined && kept.held === undefined ? rest : { ...rest, [session]: kept }
+  })
+  if (sameWait(before, after)) return undefined
+  if ((await read($, pageSent))[session] !== true) return undefined
+  const project = (await read($, projectOf))[session]?.id
+  const updatedAt = new Date(await $.clock.now()).toISOString()
+  return {
+    change: { op: 'update', data: { waiting: after ?? { __delete__: true }, updatedAt } },
+    ...(project === undefined ? {} : { project }),
+  }
+}
+
+// A document with the session's wait as it stands now.
+async function withWait(
+  $: Pick<EngineInterface, 'state'>,
+  session: string | undefined,
+  doc: PageDoc,
+): Promise<PageDoc> {
+  const shown = session === undefined ? undefined : shownWait((await read($, waitingOf).catch(() => undefined))?.[session])
+  return shown === undefined ? doc : { ...doc, waiting: { ...shown } }
+}
 
 // How long a checklist call waits for its page write.
 const PAGE_WAIT = 5000
@@ -788,6 +865,108 @@ const learnProject = (known: Project | undefined, text: string): Project | undef
   return known.name === undefined && seen.id === known.id && seen.name !== undefined ? seen : known
 }
 
+// The thread a wake is for: <thread ts="cmsg_…">.
+const THREAD_TAG = /<thread\s+ts="(cmsg_[A-Za-z0-9]+)"/
+const threadIn = (text: string): string | undefined => THREAD_TAG.exec(text)?.[1]
+
+// ---- waiting on the person -------------------------------------------------
+// A project thread waits on its person when it posts a decision card, when it
+// asks a question in a reply, and while the engine holds it at a permission
+// prompt. The first two end at the person's next message; the last when the
+// engine moves on.
+
+const WAIT_TEXT = 200
+
+const waitText = (text: string): string | undefined => {
+  const line = text.replace(/\s+/g, ' ').trim()
+  if (line === '') return undefined
+  return line.length > WAIT_TEXT ? `${line.slice(0, WAIT_TEXT - 1)}…` : line
+}
+
+// The question a reply opens with: a sentence ending in "?" in its first
+// paragraph, where a reply that needs an answer puts its ask. Code, links,
+// headings, quotes and bold lead-ins are left out first, so a "?" in a URL, a
+// snippet or a title never counts.
+const questionIn = (text: string): string | undefined => {
+  const first = text.trim().split(/\n\s*\n/)[0] ?? ''
+  const prose = first
+    .replace(/```[\s\S]*?(```|$)/g, ' ')
+    .replace(/`[^`\n]*`/g, ' ')
+    .replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')
+    .replace(/https?:\/\/\S+/g, ' ')
+    // A heading or a quote asks nothing, nor does a bold question with its
+    // answer after it on the same line ("**Why did CI fail?** A flaky test.").
+    .replace(/^\s*[#>].*$/gm, ' ')
+    .replace(/\*\*[^*\n]*\?\*\*(?=[ \t]*[^\s])/g, ' ')
+    .replace(/\*\*|__/g, '')
+    .replace(/^\s*[-*]\s+/gm, '')
+  const asked = prose
+    .split(/(?<=[.!?:])\s+|\n/)
+    .map(x => x.trim())
+    .find(x => x.endsWith('?') && x.length > 1)
+  return asked === undefined ? undefined : waitText(asked)
+}
+
+// The tools a thread asks with or takes an ask back with, by their name's end.
+// Only the thread server's count: the one with the checklist tool beside them,
+// so a message to another service (a chat connector's post_message) is no ask.
+const ASK_TOOL = /^(mcp__.+__)(?:request_decision|close_decision|post_message)$/
+const askServer = (tool: string): string | undefined => ASK_TOOL.exec(tool)?.[1]
+const isThreadServer = (prefix: string, names: Iterable<string>): boolean =>
+  `${prefix}update_progress_checklist` === KNOWN_CHECKLIST_TOOL ||
+  [...names].includes(`${prefix}update_progress_checklist`)
+
+const askOf = (call: Record<string, unknown>): { kind: WaitKind; text?: string } | 'closed' | undefined => {
+  const tool = typeof call.tool === 'string' ? call.tool : ''
+  if (tool.endsWith('__request_decision'))
+    return { kind: 'decision', text: typeof call.question === 'string' ? waitText(call.question) : undefined }
+  if (tool.endsWith('__close_decision')) return 'closed'
+  if (tool.endsWith('__post_message') && typeof call.text === 'string') {
+    const text = questionIn(call.text)
+    return text === undefined ? undefined : { kind: 'question', text }
+  }
+  return undefined
+}
+
+// Whether a prompt is the person's own word: a wake carrying a message the
+// person wrote (theirs, a decision they picked, or theirs passed on by the
+// coordinator), or, without a wake, one the engine stamps as theirs (typed at
+// the prompt, sent through Remote Control, or an SDK host's turn). A wake that
+// only reports something (a device linked, another thread's activity), a
+// background task's notification, a schedule or another session leaves a wait
+// as it was.
+const PERSON_ORIGINS = new Set(['composer', 'bridge', 'sdk'])
+const fromPerson = (text: string, origin: string): boolean => {
+  if (!/<wake[\s>]/.test(text)) return PERSON_ORIGINS.has(origin)
+  // The message the wake is for, not one shown beside it as context.
+  const trigger = [...text.matchAll(/<message\b[^>]*>/g)].some(
+    m => /\btrigger="true"/.test(m[0]) && /\bfrom="human"/.test(m[0]),
+  )
+  const reason = /<wake\b[^>]*\breason="([^"]*)"/.exec(text)?.[1] ?? ''
+  return (
+    trigger ||
+    /<cited\b[^>]*\bauthor="user"/.test(text) ||
+    (/decision/i.test(reason) && !/expire|close|withdraw|cancel/i.test(reason))
+  )
+}
+
+// What the engine holds the session for, as the page shows it: a permission
+// or sandbox prompt, or a dialog (a question asked at the terminal). Others
+// are left out: a headless session names "input needed" where it may only be
+// waiting for its next message, which is no ask.
+const HELD: Record<string, { kind: WaitKind; text: string }> = {
+  'permission prompt': { kind: 'permission', text: 'A permission prompt is open' },
+  'sandbox request': { kind: 'permission', text: 'A sandbox request is open' },
+  'dialog open': { kind: 'question', text: 'A dialog is open' },
+}
+
+// The wait the page shows: the engine's hold first, as nothing moves until
+// it is answered, then what the thread asked.
+const shownWait = (w: WaitState | undefined): Waiting | undefined => w?.held ?? w?.asked
+
+const sameWait = (a: Waiting | undefined, b: Waiting | undefined): boolean =>
+  a?.kind === b?.kind && a?.text === b?.text
+
 // The page for this thread's project. The setting holds entries split by
 // commas, semicolons or line breaks, `chan_…=<link>` for one project; a thread
 // no entry names has no page. A setting of one bare link, with no entries, is
@@ -799,10 +978,16 @@ const pageFor = (setting: string, project: string | undefined): string => {
   return named.find(at => at !== null && at[1] === project)?.[2] ?? ''
 }
 
+// One write to a session's document: the whole document at a checklist
+// update, or the fields that changed (a wait begun or ended) between them.
+// A change is an update, which the artifacts server refuses where the document
+// is gone (cleared from the page): a wait never brings a cleared card back.
+type PageChange = { op: 'set'; data: PageDoc } | { op: 'update'; data: Record<string, unknown> }
+
 // Writes one update to the live page; answers how it went, in a few words.
 async function writePage(
   $: PageDollar,
-  data: PageDoc,
+  change: PageChange,
   option: string,
   project: string | undefined,
   cache: PageCache,
@@ -836,7 +1021,7 @@ async function writePage(
   const write = (ifVersion: number | undefined) =>
     $.mcp.call(server, 'db_write', {
       slug,
-      ops: [{ op: 'set', path, data, ...(ifVersion === undefined ? {} : { ifVersion }) }],
+      ops: [{ op: change.op, path, data: change.data, ...(ifVersion === undefined ? {} : { ifVersion }) }],
       ...(page.sharedLive === undefined ? {} : { shared_live: page.sharedLive }),
     })
   let wrote = await write((await read($, pageVersion))[path])
@@ -1073,8 +1258,15 @@ export const register: Register = (on, options) => {
   // How the last page write went, as said on a call result.
   let reportedOutcome = ''
 
+  // Page writes go one after another, behind any still going.
+  const queuePage = (work: () => Promise<string>): Promise<string> =>
+    (pageWork = pageWork.then(
+      () => work().catch((err: unknown) => `failed: ${err instanceof Error ? err.message : String(err)}`),
+      () => 'failed',
+    ))
 
-  // A project thread learns its project from the first wake that names one.
+  // Its thread from the first wake that names one; and the person's own word
+  // ends what the thread asked them.
   on('prompt.submit', async ($, e, next) => {
     if (PROJECT_TAG.test(e.text)) {
       const session = await $.session.id()
@@ -1082,6 +1274,39 @@ export const register: Register = (on, options) => {
         const learned = learnProject(v[session], e.text)
         return learned === v[session] || learned === undefined ? v : { ...v, [session]: learned }
       })
+    }
+    const thread = threadIn(e.text)
+    if (thread !== undefined) {
+      const session = await $.session.id()
+      await update($, threadOf, v => (v[session] === undefined ? { ...v, [session]: thread } : v))
+    }
+    if (fromPerson(e.text, e.origin.kind)) {
+      try {
+        const wrote = await changeWait($, w => ({ held: w.held }))
+        if (wrote !== undefined)
+          void queuePage(() => writePage($, wrote.change, livePageOption, wrote.project, pageCache))
+      } catch {
+        // The wait stays shown until the next change.
+      }
+    }
+    return next(e)
+  }).catch(($, e, next) => next(e))
+
+  // A prompt the engine holds the session at (a permission prompt, above all)
+  // is a wait while it lasts.
+  on('session.state', async ($, e, next) => {
+    try {
+      const at = new Date(await $.clock.now()).toISOString()
+      const wrote = await changeWait($, w => {
+        const by = e.status === 'waiting' ? HELD[e.waitingFor ?? ''] : undefined
+        if (by === undefined) return { asked: w.asked }
+        const held: Waiting = { ...by, since: at }
+        return sameWait(w.held, held) ? w : { ...w, held }
+      })
+      if (wrote !== undefined)
+        void queuePage(() => writePage($, wrote.change, livePageOption, wrote.project, pageCache))
+    } catch {
+      // Only the page's wait is lost.
     }
     return next(e)
   }).catch(($, e, next) => next(e))
@@ -1170,6 +1395,33 @@ export const register: Register = (on, options) => {
     }
 
     const call = e as Record<string, unknown>
+    // A decision card, or a reply that asks a question, is a wait from the
+    // moment it went out; taking a decision card back ends it.
+    const prefix = loop === MAIN ? askServer(String(call.tool)) : undefined
+    const ask =
+      prefix !== undefined &&
+      isThreadServer(prefix, prefix === 'mcp__hearthbot__' ? [] : (await $.tool.list().catch(() => [])).map(t => t.name))
+        ? askOf(call)
+        : undefined
+    if (ask !== undefined) {
+      const ran = await next(e)
+      if (ran.deny !== undefined || ran.isError === true) return ran
+      try {
+        const at = new Date(await $.clock.now()).toISOString()
+        const wrote = await changeWait($, w =>
+          ask === 'closed'
+            ? w.asked?.kind === 'decision'
+              ? { held: w.held }
+              : w
+            : { ...w, asked: { kind: ask.kind, ...(ask.text === undefined ? {} : { text: ask.text }), since: at } },
+        )
+        if (wrote !== undefined)
+          void queuePage(() => writePage($, wrote.change, livePageOption, wrote.project, pageCache))
+      } catch {
+        // The message went out; only the page's wait is lost.
+      }
+      return ran
+    }
     const field = card ? checklistField(call) : undefined
     if (field === undefined) return next(e)
     const sentText = String(call[field])
@@ -1211,17 +1463,20 @@ export const register: Register = (on, options) => {
     // A start_new with no steps yet empties the page's card too.
     let pageNote: string | undefined
     if (loop === MAIN && (list.steps.length > 0 || startNew)) {
-      const project = await $.session
-        .id()
-        .then(async session => (await read($, projectOf))[session])
-        .catch(() => undefined)
-      const work = (pageWork = pageWork.then(
-        () =>
-          writePage($, pageDoc(applied.m, list, applied.ids, now, project), livePageOption, project?.id, pageCache).catch(
-            (err: unknown) => `failed: ${err instanceof Error ? err.message : String(err)}`,
-          ),
-        () => 'failed',
-      ))
+      const session = await $.session.id().catch(() => undefined)
+      const mine = <T,>(v: Record<string, T> | undefined): T | undefined =>
+        session === undefined ? undefined : v?.[session]
+      const project = mine(await read($, projectOf).catch(() => undefined))
+      const thread = mine(await read($, threadOf).catch(() => undefined))
+      // From here a wait's change is queued for the page too; this document
+      // reads the wait when its turn to be written comes, so neither one
+      // written before it is overwritten with an older wait.
+      if (session !== undefined)
+        await update($, pageSent, v => (v[session] === true ? v : { ...v, [session]: true })).catch(() => undefined)
+      const doc = pageDoc(applied.m, list, applied.ids, now, project, { thread })
+      const work = queuePage(async () =>
+        writePage($, { op: 'set', data: await withWait($, session, doc) }, livePageOption, project?.id, pageCache),
+      )
       const waited = $.clock.sleep(PAGE_WAIT).then(
         () => `failed: no answer from the artifacts server within ${PAGE_WAIT / 1000} s`,
         () => new Promise<string>(() => {}),
