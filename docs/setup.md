@@ -187,7 +187,7 @@ The pane (or, while it's closed, the line above the prompt) should show the step
 
 ## For a team (Team and Enterprise plans)
 
-On a Claude Team or Enterprise plan, an Owner can install the mod for everyone in the organization at once. Each member still keeps their own progress page: a shared team dashboard is planned, but not built yet.
+On a Claude Team or Enterprise plan, an Owner can install the mod for everyone in the organization at once. Each member still keeps their own progress page. The page for a shared team dashboard is ready (see "A team page" in the README), but threads don't write to it yet.
 
 ### Install it for everyone (Owner)
 
