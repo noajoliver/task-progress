@@ -2678,3 +2678,27 @@ test(
     expect(calls.filter(c => c.args.slug === TEAM_ID)).toEqual([])
   },
 )
+
+test(
+  "a repo logo an earlier run copied is taken back when the own page has none",
+  { options: { livePage: PAGE_ID, teamPage: TEAM_ID } },
+  async ($, on) => {
+    const calls: McpCall[] = []
+    engine(on)
+    const docs = twoPages(on, calls, { 'projects/chan_A1': { team: true, repo: 'off' } })
+    docs.set(`${TEAM_ID} people/u_me/brands/chan_A1`, { version: 1, data: { color: '#2f6fe4' } })
+    await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+    await $.prompt.submit({ text: wake('chan_A1'), wait: true, origin: { kind: 'projects-relay' } })
+    await $.tool.call(card('Job\n\n✱ One'))
+    await settle()
+    expect(docs.has(`${TEAM_ID} people/u_me/brands/chan_A1`)).toBe(false)
+    // The own page's brand isn't read while it stays home.
+    expect(calls.filter(c => c.tool === 'db_get' && c.args.slug === PAGE_ID).map(c => c.args.path)).not.toContain('brands/chan_A1')
+    // Checked once a run.
+    const checks = () => calls.filter(c => c.args.slug === TEAM_ID && c.args.path === 'people/u_me/brands/chan_A1').length
+    const before = checks()
+    await $.tool.call(card('Job\n\n✓ One'))
+    await settle()
+    expect(checks()).toBe(before)
+  },
+)

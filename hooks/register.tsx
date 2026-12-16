@@ -1186,7 +1186,7 @@ export type TeamState = {
   wrote: Set<string>
   copied: Map<string, string>
   shared: Set<string>
-  cleaned: Set<string>
+  cleaned: Map<string, boolean>
 }
 
 export const newTeamState = (): TeamState => ({
@@ -1196,7 +1196,7 @@ export const newTeamState = (): TeamState => ({
   wrote: new Set(),
   copied: new Map(),
   shared: new Set(),
-  cleaned: new Set(),
+  cleaned: new Map(),
 })
 
 // A project's look on the thread's own page, as the team page takes it: its
@@ -1261,9 +1261,11 @@ async function teamSwitch(
     looks.projects = storedDoc(textOf(got))
     on = looks.projects?.team === true
     // What this run copied is written again after each read, in case it was
-    // taken from the team page meanwhile (by another thread's switch-off).
-    for (const key of [...team.copied.keys()])
-      if (key.endsWith(`/projects/${project}`) || key.endsWith(`/brands/${project}`)) team.copied.set(key, '')
+    // taken from the team page meanwhile (by another thread's switch-off); a
+    // take-back that failed is tried again.
+    for (const [key, text] of [...team.copied])
+      if (text !== '' && (key.endsWith(`/projects/${project}`) || key.endsWith(`/brands/${project}`))) team.copied.delete(key)
+    if (team.cleaned.get(project) === false) team.cleaned.delete(project)
     // A repo brand its person turned off ("Use my picks instead") stays home.
     if (on && looks.projects?.repo !== 'off') {
       const brand = await $.mcp.call(at.server, 'db_get', { slug: at.page.slug, path: brandDocPath(project) })
@@ -1306,6 +1308,8 @@ async function writeTeam(
   // nothing else to do when this run wrote nothing there.
   const wasOn = team.shared.has(project) || looks.projects?.team === false
   if (!on && team.wrote.size === 0 && (!wasOn || team.cleaned.has(project))) return 'off'
+  // Tried, at most once a switch read, until it succeeds.
+  if (!on && wasOn && !team.cleaned.has(project)) team.cleaned.set(project, false)
   const at = await pageAt($, link, team.cache)
   if (typeof at === 'string') return at
   if (team.member?.slug !== at.page.slug) {
@@ -1315,7 +1319,6 @@ async function writeTeam(
     team.member = { slug: at.page.slug, id }
   }
   const path = `people/${team.member.id}/${pageDocPath(await $.session.id())}`
-  const lookAt = (kind: 'projects' | 'brands') => `people/${team.member!.id}/${kind}/${project}`
   if (!on) {
     let outcome = 'off'
     if (team.wrote.has(path)) {
@@ -1325,17 +1328,12 @@ async function writeTeam(
         outcome = `gone: ${path}`
       } else outcome = gone
     }
-    // The project's look, from this run or an earlier one: tried once a run,
-    // a failure said once.
-    if (wasOn && !team.cleaned.has(project)) {
-      team.cleaned.add(project)
-      for (const kind of ['projects', 'brands'] as const) {
-        const gone = await takeBack($, at, link, team.cache, lookAt(kind))
-        if (gone.startsWith('failed')) {
-          if (!outcome.startsWith('failed')) outcome = gone
-        } else team.copied.delete(`${at.page.slug} ${lookAt(kind)}`)
-      }
-      if (!outcome.startsWith('failed')) team.shared.delete(project)
+    // The project's look, from this run or an earlier one.
+    if (wasOn && team.cleaned.get(project) !== true) {
+      const gone = await syncLooks($, at, link, team, team.member.id, project, {})
+      if (gone.startsWith('failed')) return outcome.startsWith('failed') ? outcome : gone
+      team.cleaned.set(project, true)
+      team.shared.delete(project)
     }
     return outcome
   }
@@ -1367,26 +1365,40 @@ async function writeTeam(
   const wrote = await writeAt($, link, change, team.cache, path)
   if (!wrote.startsWith('written')) return wrote
   team.wrote.add(path)
-  // The project's look goes with it, written again only when it changed; one
-  // gone from the own page is taken back.
+  // The project's look goes with it.
+  const synced = await syncLooks($, at, link, team, team.member.id, project, looks)
+  return synced.startsWith('failed') ? synced : wrote
+}
+
+// Makes a project's look on the team page what it is on the own page: each
+// document there written where it changed, and taken back where the own page
+// has none (or it stays home). What the team page holds is kept per run, a
+// document's text or '' for none, so each is written or checked once until
+// the switch is read again.
+async function syncLooks(
+  $: PageDollar,
+  at: { server: string; page: { slug: string } },
+  link: string,
+  team: TeamState,
+  member: string,
+  project: string,
+  looks: Looks,
+): Promise<string> {
   for (const kind of ['projects', 'brands'] as const) {
     const doc = looks[kind]
-    const key = `${at.page.slug} ${lookAt(kind)}`
-    if (doc === undefined) {
-      if (!team.copied.has(key)) continue
-      const gone = await takeBack($, at, link, team.cache, lookAt(kind))
-      if (gone.startsWith('failed')) return gone
-      team.copied.delete(key)
-      continue
-    }
-    const text = JSON.stringify(doc)
+    const path = `people/${member}/${kind}/${project}`
+    const key = `${at.page.slug} ${path}`
+    const text = doc === undefined ? '' : JSON.stringify(doc)
     if (team.copied.get(key) === text) continue
-    const copied = await writeAt($, link, { op: 'set', data: doc }, team.cache, lookAt(kind))
-    if (!copied.startsWith('written')) return copied
+    const done =
+      doc === undefined
+        ? await takeBack($, at, link, team.cache, path)
+        : await writeAt($, link, { op: 'set', data: doc }, team.cache, path)
+    if (done.startsWith('failed') || done.startsWith('kept')) return done
     team.copied.set(key, text)
-    team.shared.add(project)
+    if (doc !== undefined) team.shared.add(project)
   }
-  return wrote
+  return 'written'
 }
 
 // Deletes a document from a page where it is there; answers how it went.
