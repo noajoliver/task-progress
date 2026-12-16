@@ -2807,3 +2807,13 @@ test('the pane opens for a row a TaskUpdate makes, once a run, and a closed pane
   await $.tool.call({ tool: 'TaskCreate', subject: 'One', description: '' } as never)
   expect(opened).toHaveLength(1)
 })
+
+test('a pane the person closed before the first task stays closed', async ($, on) => {
+  const opened: string[] = []
+  engine(on, [], [], false, undefined, opened)
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await $.command.run({ command: 'task-progress', args: 'open' } as never)
+  await $.command.run({ command: 'task-progress', args: 'close' } as never)
+  await $.tool.call({ tool: 'TaskCreate', subject: 'One', description: '' } as never)
+  expect(opened).toHaveLength(1)
+})

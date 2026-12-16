@@ -2321,6 +2321,8 @@ export const register: Register = (on, options) => {
       await update($, confirmClear, () => false)
       return { text: 'Task progress cleared.' }
     }
+    // A pane the person opened or closed is theirs: it no longer opens by itself.
+    if (arg === 'close' || arg === '' || arg === 'open') pane.opened = true
     if (arg === 'close') {
       await $.ui.close({ id: PANE })
       return { text: 'Progress pane closed.' }
