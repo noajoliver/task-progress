@@ -1,6 +1,6 @@
 {
   "name": "task-progress",
-  "version": "0.3.22",
+  "version": "0.3.23",
   "description": "A pane of nested progress bars: the thread's tasks, their subtasks, and the subagents working on them.",
   "author": {
     "name": "noajoliver",
