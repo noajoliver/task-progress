@@ -1,0 +1,161 @@
+# Setting up Task progress
+
+This guide takes you from nothing to a working setup: the pane in your own sessions, the checklist card in project threads, and (if you want it) one live progress page that every thread writes to. It covers each place a session can run, and how to set `TASK_PROGRESS_PAGE` in each.
+
+The [README](../README.md) explains what the mod draws and every option in detail. This page is only about getting it running.
+
+## Where it runs
+
+A Claude Code session can run in four places. Each one gets the mod and its settings from a different place, which is where most setup trouble comes from.
+
+| Where the session runs | Where it gets the mod | Where it reads `TASK_PROGRESS_PAGE` |
+| --- | --- | --- |
+| Claude Code in a terminal | the plugin installed on that computer | not used: only project threads write to the page |
+| The Code tab of the Claude desktop app, or Cowork | the plugin installed on that computer | not used: only project threads write to the page |
+| A project thread on your computer (over Remote Control) | the plugin on your claude.ai account, copied to the computer when the app starts | your user environment, read when the app starts |
+| A project thread in the cloud | the plugin on your claude.ai account, copied in when the thread starts | the cloud environment the project uses |
+
+So there are two installs (one per computer, one on your account) and one page setting per computer that runs project threads and per cloud environment. You need only the rows you use: if you never use project threads, the first step is all there is.
+
+## 1. Install the plugin on each computer
+
+This gives you the pane in terminal and desktop sessions.
+
+In a Claude Code terminal session:
+
+```
+/plugin install task-progress --marketplace noajoliver/task-progress
+```
+
+Answer `y` to add the marketplace and choose the **user** scope, so every session you start has it. From a shell, `claude plugin install task-progress --marketplace noajoliver/task-progress` does the same.
+
+In the desktop app, where `/plugin` does not run: click **+** next to the prompt box, then **Plugins**, **Add marketplace** with `noajoliver/task-progress`, then **Add plugin**.
+
+Repeat on every computer you use. A computer without it shows nothing and writes nothing to the page.
+
+## 2. Add the plugin to your claude.ai account (project threads)
+
+Project threads don't use the plugin installed on a computer. They use the copy on your claude.ai account, in both the cloud and over Remote Control.
+
+1. On claude.ai, open **Customize**, then **Plugins**.
+2. Add the marketplace `noajoliver/task-progress` and add **task-progress** from it.
+3. Check that it's turned on. Plugins are kept per organization, so if you belong to more than one, add it in the organization your projects are in.
+
+A thread copies the plugin when it starts. A cloud thread starts with whatever your account has. The desktop app copies it when the app starts, so after adding or updating the plugin, quit the desktop app fully (on Windows, also from the tray icon) and open it again.
+
+To check that a project thread has it, start a new thread and look at its checklist card: with the mod on, the card gets a title row with a count, a percentage and a bar of colored squares.
+
+## 3. Publish your progress page (optional)
+
+The page is a dashboard of all your projects' threads, with a view for each project. Skip this step and the next if you only want the pane and the checklist card.
+
+Ask Claude in any thread or chat:
+
+```
+Publish page/index.html from github.com/noajoliver/task-progress as an artifact of mine, with a database (read: view, write: admin).
+```
+
+Keep the link it gives you, in the form `https://claude.ai/artifact/<id>`. That plain link is the value for every setting below.
+
+**Copying links.** Copying a link out of the Claude app can copy only its text and drop the address. If a pasted link looks wrong, ask Claude to give it to you in a code block, or copy it from your browser's address bar.
+
+## 4. Point every thread at the page
+
+Every thread needs the page link, from one of two places. The `livePage` option wins when both are set.
+
+- **The `livePage` option**, set for the plugin installed on a computer.
+- **The `TASK_PROGRESS_PAGE` environment variable**, read from wherever the session runs.
+
+Use the plain link for both, with nothing before it. One link serves every project: each thread names its own project on the page. (The README also describes a page per project, written as `chan_<project id>=<link>` entries. With entries, a thread in a project that no entry names writes nowhere, so other projects go missing from the page. Use the plain link unless you really want separate pages.)
+
+### On a computer
+
+This is for computers where project threads run over Remote Control. Set the environment variable as a **user** variable, then fully quit and reopen the desktop app (tray icon included on Windows). A running app keeps the environment it started with.
+
+**Windows.** In PowerShell or Command Prompt:
+
+```
+setx TASK_PROGRESS_PAGE "https://claude.ai/artifact/<id>"
+```
+
+Or open **Edit environment variables for your account** from the Start menu and add it under **User variables**.
+
+**macOS.** Apps started from the Dock don't read `~/.zshrc`, so for the desktop app run `launchctl setenv TASK_PROGRESS_PAGE "https://claude.ai/artifact/<id>"` and then reopen the app (this lasts until you restart the Mac). The macOS route hasn't been tested with this mod yet.
+
+**Linux.** Add `export TASK_PROGRESS_PAGE="https://claude.ai/artifact/<id>"` to `~/.profile` and log in again.
+
+**Also set the option** on a computer where the environment variable alone doesn't seem to reach threads. This was seen once on a Windows computer, where threads wrote once the option was set too. From a shell (in PowerShell, leave out `echo`):
+
+```
+echo '{"livePage":"https://claude.ai/artifact/<id>"}' | claude plugin configure task-progress@noajoliver --values-stdin
+```
+
+Or open the plugin's settings in the app's plugin menu, or add it to `~/.claude/settings.json` under `pluginConfigs`:
+
+```json
+{ "pluginConfigs": { "task-progress": { "livePage": "https://claude.ai/artifact/<id>" } } }
+```
+
+The option is kept in that computer's Claude Code settings. Project threads run the copy from your claude.ai account, and it hasn't been confirmed that this copy always reads the option, so keep the environment variable set as well.
+
+### In the cloud
+
+Cloud threads read the variable from their project's cloud environment. Each environment has its own variables, so set it in every environment your projects use.
+
+1. Open the project's settings, then **Environment**.
+2. Open the **Cloud environment** menu and click the gear beside the environment.
+3. Add an environment variable named `TASK_PROGRESS_PAGE` with the page link as its value, and save.
+
+Threads that start after the change pick it up. Only the environment's owner can change it; an organization's shared environment is changed by an admin in the organization's settings.
+
+## 5. Pin each project's view (optional)
+
+Each project has its own view of the page: the page link with `#p-` and the project's id (the part after `chan_`) added.
+
+```
+https://claude.ai/artifact/<id>#p-<project id without chan_>
+```
+
+To find a project's id, ask Claude in a thread of that project. Pin the view in the project's chat, or add it to the project's instructions so Claude includes it when it starts work.
+
+## 6. Check it works
+
+1. Start a **new** project thread (a thread that was already running keeps the plugin and settings it started with).
+2. Give it something with a few steps.
+3. Open the page. The thread should appear under its project within a few seconds of its first checklist update.
+
+If it doesn't, ask the thread whether its checklist calls returned a line starting `task-progress live page: failed:`. That line says why the write failed.
+
+## When something is missing
+
+| What you see | Likely cause | What to do |
+| --- | --- | --- |
+| No pane in the terminal or Code tab | Plugin not installed on that computer | Step 1 on that computer |
+| A project thread's card has no title row or bar | Plugin not on your claude.ai account, off, or in another organization | Step 2, then start a new thread |
+| A thread that was already running is missing from the page, or acts like an older version | Threads keep the plugin version and settings they started with | Start a new thread. To show running threads, see "Threads that were already running" in the README |
+| Only one project appears on the page | The setting is a `chan_…=<link>` entry, not the plain link | Change it to the plain link everywhere (step 4) |
+| Threads on one computer never write | Variable not set there, the app wasn't fully restarted, or the variable isn't reaching threads | Set it, quit the app fully (tray too) and reopen; set the `livePage` option too |
+| Cloud threads in one project never write | Its cloud environment has no `TASK_PROGRESS_PAGE` | Step 4, "In the cloud", for that environment |
+| An update didn't arrive after updating the plugin | The desktop app copied the plugin when it started | Quit the app fully and reopen it, then start a new thread |
+| A project shows no logo or color of its own | The brand search only reads git repositories | Work in a folder that is a git repo, or set a name, icon and color with the page's picker |
+
+## Setup checklist
+
+For each computer:
+
+- [ ] Plugin installed (step 1)
+- [ ] `TASK_PROGRESS_PAGE` set as a user variable, and the app fully restarted (step 4)
+- [ ] `livePage` option set too, if threads there don't write (step 4)
+
+For your claude.ai account:
+
+- [ ] Plugin added and turned on in the right organization (step 2)
+
+For each cloud environment your projects use:
+
+- [ ] `TASK_PROGRESS_PAGE` set (step 4)
+
+For each project:
+
+- [ ] View pinned in its chat (step 5)
+- [ ] A new thread shows on the page (step 6)

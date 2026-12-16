@@ -47,7 +47,7 @@ A project's chat can't show a thread's checklist card, but it can show a link to
 
 You can also keep a page per project: set `livePage` to one entry per project, `<project id>=<page link>`, split by commas, semicolons or line breaks. A thread in a project no entry names then writes nowhere, and beside project entries a bare link is ignored.
 
-Where the plugin comes from claude.ai (synced to project threads in the cloud and in the Claude desktop app), its options may not be settable. Set `TASK_PROGRESS_PAGE` instead, with the same value: as an environment variable of the project's cloud environment for cloud threads, and as a user environment variable on a computer for its threads there (restart the app after setting it).
+Where the plugin comes from claude.ai (synced to project threads in the cloud and in the Claude desktop app), its options may not be settable. Set `TASK_PROGRESS_PAGE` instead, with the same value: as an environment variable of the project's cloud environment for cloud threads, and as a user environment variable on a computer for its threads there (restart the app after setting it). [docs/setup.md](docs/setup.md) has the steps for each system.
 
 From then on, each checklist update the main conversation sends is also written to the page's document for that session (`progress/<session id>`), through the artifacts server's `db_write`, with no prompt. Only the artifacts server gets the steps, never another server's `db_write`. A link is turned into the page's id once per session with `get_artifact`; the id itself works too. The page is written only after the checklist call succeeds, one write after another; the call waits at most 5 seconds for it, so a slow server never holds the turn for long, and if a page write fails, the next update writes the page again. A failed write is added to that checklist call's result (`task-progress live page: failed: ...`), once for each new reason. A page you shared is written with the `shared_live` mode the artifacts server's refusal names. The server is known by its name (`claude-artifacts`), so a server of your own under that name would get the steps too. A thread learns its project from the first message that names one, and keeps it for the session.
 
@@ -109,6 +109,8 @@ Set in the plugin's config menu or under `pluginConfigs.task-progress` in settin
 | `livePage` | (empty) | your live progress page, one link for every project (or `<project id>=<link>` per project); each checklist update is also written there, with the thread's project (see Live page). `TASK_PROGRESS_PAGE` sets it too |
 
 ## Install
+
+New to the mod? [docs/setup.md](docs/setup.md) walks through the whole setup: each computer, your claude.ai account for project threads, the live page, and setting `TASK_PROGRESS_PAGE` locally and in cloud environments.
 
 At the prompt of a Claude Code terminal session:
 
