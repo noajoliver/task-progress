@@ -20,6 +20,7 @@ The mod is one hooks module, `hooks/register.tsx`, shipped as readable TypeScrip
 **Reads**
 - The session's task list and subagents, from the task tools (`TaskCreate`, `TaskUpdate`, `TodoWrite`), subagent starts and reports, and the name of each tool call, for the activity line.
 - In a project thread, the text of each checklist update, and of its decision cards and replies, to tell whether the thread is waiting on you.
+- In a project thread, the messages that reach the session, and the conversation's transcript (its saved messages): once a session to find its project's name, and while a wait is open to see whether you have answered it.
 - The `TASK_PROGRESS_PAGE` environment variable.
 - Only when a live page is set: files in the session's working folder, to find the repo's logo (an SVG or PNG of 24 KB or less) and brand colour (from stylesheets or a web manifest). It reads no file that is a link or lies outside that folder.
 
@@ -31,7 +32,7 @@ The mod is one hooks module, `hooks/register.tsx`, shipped as readable TypeScrip
 **Sends**
 - Nothing, unless you set a live page (the `livePage` option or `TASK_PROGRESS_PAGE`). It is off by default.
 - With a live page set, each checklist update is written to that page's database through the `claude-artifacts` MCP server (`get_artifact`, `db_get`, `db_write`), with no prompt. A write holds the checklist's header, its project's id and name, its id in the project, its steps with their state, its subagents, and what it is waiting on you for. Each project's document also gets the logo and colour found in its repo and the repo's folder name. The page is an artifact you published yourself, in your own account. No other server or host gets any of this.
-- Session state (the tree, the page's version, the thread's project) is kept in Claude Code's own mod state, where the session runs.
+- Session state (the tree, the page's version) is kept in Claude Code's own mod state, where the session runs. The thread's project, its id in the project, an open wait and whether the page has its document yet are kept with the conversation, in its transcript file, so a resumed session still has them.
 
 ## How the tree is built
 
