@@ -2497,8 +2497,8 @@ test(
     await settle()
     const team = teamWrites(calls)
     // The project's picks go too.
-    expect(team.map(w => `${w.op} ${w.path}`).slice(4)).toEqual(['delete people/u_me/projects/chan_A1', 'delete people/u_me/progress/sess_1'])
-    expect(team[5]!.ifVersion).toBe(2)
+    expect(team.map(w => `${w.op} ${w.path}`).slice(4)).toEqual(['delete people/u_me/progress/sess_1', 'delete people/u_me/projects/chan_A1'])
+    expect(team[4]!.ifVersion).toBe(2)
     expect(docs.has(`${TEAM_ID} people/u_me/projects/chan_A1`)).toBe(false)
     expect(docs.has(`${TEAM_ID} people/u_me/progress/sess_1`)).toBe(false)
     // Off, later updates leave the team page alone.
@@ -2617,14 +2617,25 @@ test(
       ['people/u_me/projects/chan_A1', { team: true, icon: '🛒' }],
       ['people/u_me/brands/chan_A1', { logo: 'data:image/png;base64,AAAA', color: '#2f6fe4', updatedAt: '2026-12-16T00:00:00.000Z' }],
     ])
-    // A new pick on the own page reaches the team page once a minute has passed.
+    // Within the minute the look isn't written again.
+    await $.tool.call(card('Job\n\n✱ One\n○ Two'))
+    await settle()
+    expect(looks()).toHaveLength(2)
+    // A new pick on the own page reaches the team page once a minute has
+    // passed; the look is written again then, in case it was taken back.
     docs.set(`${PAGE_ID} projects/chan_A1`, { version: 2, data: { team: true, icon: '📦' } })
     t += 61 * 1000
     await $.tool.call(card('Job\n\n✓ One'))
     await settle()
-    expect(looks().map(w => w.path)).toEqual(['people/u_me/projects/chan_A1', 'people/u_me/brands/chan_A1', 'people/u_me/projects/chan_A1'])
+    expect(looks().map(w => w.path).slice(2)).toEqual(['people/u_me/projects/chan_A1', 'people/u_me/brands/chan_A1'])
     expect(looks()[2]!.data).toEqual({ team: true, icon: '📦' })
     expect(looks()[2]!.ifVersion).toBe(1)
+    // A repo brand turned off on the own page is taken back.
+    docs.set(`${PAGE_ID} projects/chan_A1`, { version: 3, data: { team: true, icon: '📦', repo: 'off' } })
+    t += 61 * 1000
+    await $.tool.call(card('Job\n\n✓ One\n○ Two'))
+    await settle()
+    expect(docs.has(`${TEAM_ID} people/u_me/brands/chan_A1`)).toBe(false)
   },
 )
 
@@ -2650,5 +2661,20 @@ test(
     await settle()
     expect(docs.has(`${TEAM_ID} people/u_me/brands/chan_A1`)).toBe(false)
     expect(docs.has(`${TEAM_ID} people/u_me/projects/chan_A1`)).toBe(true)
+  },
+)
+
+test(
+  "a project never switched on, with picks of its own, leaves the team page alone",
+  { options: { livePage: PAGE_ID, teamPage: TEAM_ID } },
+  async ($, on) => {
+    const calls: McpCall[] = []
+    engine(on)
+    twoPages(on, calls, { 'projects/chan_A1': { icon: '🛒' } })
+    await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+    await $.prompt.submit({ text: wake('chan_A1'), wait: true, origin: { kind: 'projects-relay' } })
+    await $.tool.call(card('Job\n\n✱ One'))
+    await settle()
+    expect(calls.filter(c => c.args.slug === TEAM_ID)).toEqual([])
   },
 )
