@@ -2125,9 +2125,9 @@ test('with no page for the project, the repo is not read', { options: { livePage
 
 // The artifacts server for the brand's own tests: one version per document,
 // a stored brand document from another folder, and writes refused on demand.
-const brandServer = (on: On, calls: McpCall[], opts: { otherFrom?: string; refuse?: () => boolean } = {}) => {
+const brandServer = (on: On, calls: McpCall[], opts: { otherFrom?: string; otherScore?: number; fields?: string; refuse?: () => boolean } = {}) => {
   const versions = new Map<string, number>()
-  if (opts.otherFrom !== undefined) versions.set('brands/chan_A1', 1)
+  if (opts.otherFrom !== undefined || opts.otherScore !== undefined) versions.set('brands/chan_A1', 1)
   on('session.id', () => ({ value: 'sess/1' }))
   on('tool.list', () => ({ value: [DB_WRITE, CHECKLIST].map(name => ({ name, description: '', mcp: true })) }))
   on('mcp.call', (_, e) => {
@@ -2137,7 +2137,10 @@ const brandServer = (on: On, calls: McpCall[], opts: { otherFrom?: string; refus
     if (e.tool === 'db_get') {
       const v = versions.get(path)
       if (v === undefined) return text('{"exists":false}')
-      return text(`{"exists":true,"version":${v}}<doc>\n{"from":${JSON.stringify(path.startsWith('brands/') ? opts.otherFrom : '')}}\n</doc>`)
+      const from = path.startsWith('brands/') ? opts.otherFrom : ''
+      const score = path.startsWith('brands/') && opts.otherScore !== undefined ? `,"score":${opts.otherScore}` : ''
+      const fields = path.startsWith('brands/') && opts.fields !== undefined ? `,${opts.fields}` : ''
+      return text(`{"exists":true,"version":${v}}<doc>\n{${from === undefined ? '"logo":"x"' : `"from":${JSON.stringify(from)}`}${score}${fields}}\n</doc>`)
     }
     const op = (e.args.ops as { ifVersion?: number }[])[0]!
     if (path.startsWith('brands/') && opts.refuse?.()) return text('Refused: try later', true)
@@ -2148,10 +2151,11 @@ const brandServer = (on: On, calls: McpCall[], opts: { otherFrom?: string; refus
   })
 }
 
-test("another folder's find stays on the page: a thread in a second folder keeps it", { options: { livePage: PER_PROJECT } }, async ($, on) => {
+test("another repo's find as strong or stronger stays on the page: a thread in a second repo keeps it", { options: { livePage: PER_PROJECT } }, async ($, on) => {
   const calls: McpCall[] = []
   engine(on)
-  brandServer(on, calls, { otherFrom: 'admin' })
+  // A logo-named SVG alone scores 3: the stored find is as strong.
+  brandServer(on, calls, { otherFrom: 'admin', otherScore: 3 })
   repoFolder(on, { 'logo.svg': LOGO_SVG })
   await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
   await $.prompt.submit({ text: wake('chan_A1'), wait: true, origin: { kind: 'projects-relay' } })
@@ -2160,6 +2164,80 @@ test("another folder's find stays on the page: a thread in a second folder keeps
   // The first try, with no version, is refused; nothing is written over it after.
   expect(brandWrites(calls)).toHaveLength(1)
   await $.tool.call(card('Job\n\n✓ One\n✱ Two'))
+  await settleBrand()
+  expect(brandWrites(calls)).toHaveLength(1)
+})
+
+// A thread in shop finds a logo-named SVG (3) and a stylesheet's color (2): 5,
+// over a stored find from backpack.
+const strongerFind = async ($: Engine, on: On, otherScore?: number, fields?: string) => {
+  const calls: McpCall[] = []
+  engine(on)
+  brandServer(on, calls, { otherFrom: 'backpack', ...(otherScore === undefined ? {} : { otherScore }), ...(fields === undefined ? {} : { fields }) })
+  repoFolder(on, { 'logo.svg': LOGO_SVG, 'src/globals.css': ':root{--brand:#c9348a}' })
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await $.prompt.submit({ text: wake('chan_A1'), wait: true, origin: { kind: 'projects-relay' } })
+  await $.tool.call(card('Job\n\n✱ One'))
+  await settleBrand()
+  return calls
+}
+
+test("a stronger find from another repo replaces a weaker one, with its score", { options: { livePage: PER_PROJECT } }, async ($, on) => {
+  const calls = await strongerFind($, on, 2.5)
+  // Refused once without a version, then written over the stored one.
+  expect(brandWrites(calls)).toHaveLength(2)
+  expect(brandWrites(calls).at(-1)?.data).toEqual(expect.objectContaining({ from: 'shop', color: '#c9348a', score: 5 }))
+})
+
+test("another repo's find from before scores were kept counts as the least its fields score", { options: { livePage: PER_PROJECT } }, async ($, on) => {
+  // A stored logo and color with no score count as 2: 5 replaces them.
+  const calls = await strongerFind($, on, undefined, '"logo":"data:x","color":"#2b3fd4"')
+  expect(brandWrites(calls)).toHaveLength(2)
+  expect(brandWrites(calls).at(-1)?.data).toEqual(expect.objectContaining({ from: 'shop', score: 5 }))
+})
+
+test("a weak find doesn't replace another repo's logo and color from before scores were kept", { options: { livePage: PER_PROJECT } }, async ($, on) => {
+  const calls: McpCall[] = []
+  engine(on)
+  brandServer(on, calls, { otherFrom: 'shop-web', fields: '"logo":"data:x","color":"#2b3fd4"' })
+  // A manifest's color alone scores 1.
+  repoFolder(on, { 'manifest.json': '{"theme_color":"#00aa77"}' })
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await $.prompt.submit({ text: wake('chan_A1'), wait: true, origin: { kind: 'projects-relay' } })
+  await $.tool.call(card('Job\n\n✱ One'))
+  await settleBrand()
+  expect(brandWrites(calls)).toHaveLength(1)
+})
+
+// The test thread's own folder is '.'; its find (a logo-named SVG) scores 3.
+const ownFolderFind = async ($: Engine, on: On, otherScore?: number) => {
+  const calls: McpCall[] = []
+  engine(on)
+  brandServer(on, calls, { otherFrom: '.', ...(otherScore === undefined ? {} : { otherScore }) })
+  repoFolder(on, { 'logo.svg': LOGO_SVG })
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await $.prompt.submit({ text: wake('chan_A1'), wait: true, origin: { kind: 'projects-relay' } })
+  await $.tool.call(card('Job\n\n✱ One'))
+  await settleBrand()
+  return calls
+}
+
+test("a stronger scored find named like the thread's own folder stays", { options: { livePage: PER_PROJECT } }, async ($, on) => {
+  expect(brandWrites(await ownFolderFind($, on, 5))).toHaveLength(1)
+})
+
+test("an unscored find an earlier build made in the thread's own folder is replaced", { options: { livePage: PER_PROJECT } }, async ($, on) => {
+  expect(brandWrites(await ownFolderFind($, on))).toHaveLength(2)
+})
+
+test('a brand document that names no repo was set by hand and no find replaces it', { options: { livePage: PER_PROJECT } }, async ($, on) => {
+  const calls: McpCall[] = []
+  engine(on)
+  brandServer(on, calls, { otherFrom: undefined, otherScore: 0 })
+  repoFolder(on, { 'logo.svg': LOGO_SVG, 'src/globals.css': ':root{--brand:#c9348a}' })
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await $.prompt.submit({ text: wake('chan_A1'), wait: true, origin: { kind: 'projects-relay' } })
+  await $.tool.call(card('Job\n\n✱ One'))
   await settleBrand()
   expect(brandWrites(calls)).toHaveLength(1)
 })
