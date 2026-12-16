@@ -30,9 +30,9 @@ h3{font:600 13px Archivo;letter-spacing:.08em;text-transform:uppercase;color:var
 .tag{display:inline-block;font:600 13px Archivo;color:var(--grey);margin-bottom:4px}
 .top{display:flex;flex-wrap:wrap;gap:8px 24px;align-items:baseline;justify-content:space-between;margin-bottom:28px}
 .top a{color:var(--ink);font-weight:600}
-.pi{display:inline-grid;place-items:center;width:1.15em;height:1.15em;border-radius:24%;background:var(--pc);color:#fff;vertical-align:-.16em;margin-inline-end:.35em}.pi svg{width:66%;height:66%}
+.pi{display:inline-grid;place-items:center;width:1.15em;height:1.15em;border-radius:24%;background:var(--pc);color:#fff;vertical-align:-.16em;margin-inline-end:.35em}.pi svg{width:66%;height:66%}.pi.pl{background:none}.pi img{width:100%;height:100%;object-fit:contain;border-radius:inherit}
 .links{display:flex;gap:8px 20px;align-items:baseline;flex-wrap:wrap}
-.style{font:600 14px Archivo,system-ui,sans-serif;color:var(--ink);background:none;border:0;padding:0;text-decoration:underline;cursor:pointer}
+.style{font:600 14px Archivo,system-ui,sans-serif;color:var(--ink);background:none;border:0;padding:0;text-decoration:underline;cursor:pointer}.pick .repo{font:600 14px Archivo,system-ui,sans-serif;color:var(--ink);background:none;border:0;padding:0;text-decoration:underline;cursor:pointer}
 .pick{border:1px solid var(--line);padding:16px;margin:-12px 0 32px}
 .nm{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:16px}.nm label{font-size:14px;color:var(--grey);width:100%}.nm input{font:16px Archivo,system-ui,sans-serif;color:var(--ink);background:var(--bg);border:1px solid var(--line);padding:6px 10px;flex:1 1 240px}.nm button{font:600 14px Archivo,system-ui,sans-serif;color:var(--ink);background:none;border:1px solid var(--ink);padding:6px 14px;cursor:pointer}
 .pick p{margin:0 0 8px;font-size:14px;color:var(--grey)}.pick p.err{color:var(--red)}
@@ -207,11 +207,27 @@ const COLORS={aqua:'#0e9aa7',blue:'#2f6fe4',green:'#2b9a48',magenta:'#c9348a',or
 let styles=new Map(),saved=new Map(),pending=new Map();
 const restyle=()=>{styles=new Map(saved);for(const[k,p]of pending)styles.set(k,{...saved.get(k),...p.f})};
 // Only names on these lists are used, so a stored value never reaches the markup.
-const styleOf=key=>{const s=key&&styles.get(key)||{};return{icon:Object.hasOwn(ICONS,s.icon)?s.icon:'',color:Object.hasOwn(COLORS,s.color)?s.color:'',name:typeof s.name==='string'?s.name.trim().slice(0,80):''}};
+const styleOf=key=>{const s=key&&styles.get(key)||{};return{icon:Object.hasOwn(ICONS,s.icon)?s.icon:'',color:Object.hasOwn(COLORS,s.color)?s.color:'',name:typeof s.name==='string'?s.name.trim().slice(0,80):'',repoOff:s.repo==='off'}};
 const svg=name=>`<svg viewBox="0 0 256 256" fill="currentColor" aria-hidden="true"><path d="${ICONS[name]}"/></svg>`;
 // A project with no icon set shows the Projects icon in its color; one with neither shows nothing.
-const badge=key=>{const s=styleOf(key);return s.icon||s.color?`<span class="pi" style="--pc:${s.color?COLORS[s.color]:'var(--grey)'}">${svg(s.icon||'Projects')}</span>`:''};
-const accent=key=>{const c=styleOf(key).color;return c?` style="--accent:${COLORS[c]}"`:''};
+// A project's own logo and color, as a thread found them in its repo: one
+// document per project in the brands collection. They win over the picks.
+// Only a PNG or SVG data URL (shown in an <img>, where an SVG runs no script)
+// and a #rrggbb color are used.
+let brands=new Map();
+const LOGO=/^data:image\/(?:png|svg\+xml);base64,[A-Za-z0-9+/]+={0,2}$/;
+// A color must stand apart from both themes' grounds, so a white or black
+// toolbar color, or a faint hover tint, never draws an unseen bar.
+const lum=h=>{const c=[1,3,5].map(i=>parseInt(h.slice(i,i+2),16)/255).map(v=>v<=.04045?v/12.92:((v+.055)/1.055)**2.4);return .2126*c[0]+.7152*c[1]+.0722*c[2]};
+const apart=(a,b)=>{const x=lum(a),y=lum(b);return (Math.max(x,y)+.05)/(Math.min(x,y)+.05)>=1.8};
+const shows=h=>['#ffffff','#f4f3f0','#0e0e0e','#1a1a1a'].every(g=>apart(h,g));
+// The repo's find, unless the project's picks turned it off.
+const repoBrand=key=>{const b=key&&brands.get(key)||{};return{logo:typeof b.logo==='string'&&b.logo.length<=40000&&LOGO.test(b.logo)?b.logo:'',color:typeof b.color==='string'&&/^#[0-9a-f]{6}$/.test(b.color)&&shows(b.color)?b.color:'',from:typeof b.from==='string'?b.from.slice(0,120):''}};
+const brandOf=key=>styleOf(key).repoOff?{logo:'',color:'',from:''}:repoBrand(key);
+// The color a project's bars are drawn in: its repo's, else its pick's.
+const colorOf=key=>brandOf(key).color||(styleOf(key).color?COLORS[styleOf(key).color]:'');
+const badge=key=>{const b=brandOf(key);if(b.logo)return `<span class="pi pl"><img src="${b.logo}" alt=""></span>`;const s=styleOf(key),c=colorOf(key);return s.icon||c?`<span class="pi" style="--pc:${c||'var(--grey)'}">${svg(s.icon||'Projects')}</span>`:''};
+const accent=key=>{const c=colorOf(key);return c?` style="--accent:${c}"`:''};
 // What a waiting thread asks, above its bar.
 const waitBox=d=>isWaiting(d)?`<div class="wait" role="status"><b>${esc(waitLabel(d))}</b>${d.waiting.since?` <span class="when">· since ${esc(time(d.waiting.since))}</span>`:''}${d.waiting.text?`<p>${esc(d.waiting.text)}</p>`:''}${openLink(d)?`<p>${openLink(d)}</p>`:''}</div>`:'';
 const card=(d,id,tag)=>{
@@ -257,7 +273,9 @@ const wanted=()=>location.hash.slice(1);
   // Whether the store has answered for project styles, so picks may start.
   let picking='',pickNote='',ready=false;
   const picker=key=>{const s=styleOf(key);
-    return `<div class="pick"><form class="nm"><label for="pname">Name</label><input id="pname" maxlength="80" value="${esc(s.name)}" placeholder="As the Projects app names it" autocomplete="off"><button type="submit">Save name</button></form><p>Color</p><div class="sw">${Object.keys(COLORS).map(c=>`<button data-color="${c}" style="--pc:${COLORS[c]}" aria-label="${c}" title="${c}" aria-pressed="${s.color===c}"></button>`).join('')}</div><p>Icon</p><div class="ic">${Object.keys(ICONS).map(n=>`<button data-icon="${n}" aria-label="${n}" title="${n}" aria-pressed="${(s.icon||'')===n}">${svg(n)}</button>`).join('')}</div>${pickNote?`<p class="err" role="status">${esc(pickNote)}</p>`:''}</div>`};
+    const r=repoBrand(key),off=s.repoOff,what=r.logo&&r.color?'logo and color':r.logo?'logo':'color',where=r.from&&r.from!=='.'?` (${esc(r.from)})`:'';
+    const from=!(r.logo||r.color)?'':off?`<p>The ${what} found in the project's repo${where} is turned off; the picks below show. <button class="repo" data-repo="on">Use the repo's</button></p>`:`<p>Using the ${what} found in the project's repo${where}; the picks below show only where it has none. <button class="repo" data-repo="off">Use my picks instead</button></p>`;
+    return `<div class="pick">${from}<form class="nm"><label for="pname">Name</label><input id="pname" maxlength="80" value="${esc(s.name)}" placeholder="As the Projects app names it" autocomplete="off"><button type="submit">Save name</button></form><p>Color</p><div class="sw">${Object.keys(COLORS).map(c=>`<button data-color="${c}" style="--pc:${COLORS[c]}" aria-label="${c}" title="${c}" aria-pressed="${s.color===c}"></button>`).join('')}</div><p>Icon</p><div class="ic">${Object.keys(ICONS).map(n=>`<button data-icon="${n}" aria-label="${n}" title="${n}" aria-pressed="${(s.icon||'')===n}">${svg(n)}</button>`).join('')}</div>${pickNote?`<p class="err" role="status">${esc(pickNote)}</p>`:''}</div>`};
   // Draw a view, tinted in its project's color, keeping the focus on the
   // button that had it, as a live update redraws the whole view.
   const paint=(html,key)=>{
@@ -267,7 +285,7 @@ const wanted=()=>location.hash.slice(1);
     const typing=$('pname'),tv=typing&&typing.value,tf=typing&&typing===a,ts=tf&&[a.selectionStart,a.selectionEnd];
     const el=$('threads');el.innerHTML=html;
     const nt=$('pname');if(nt&&typing){nt.value=tv;if(tf){nt.focus();nt.setSelectionRange(ts[0],ts[1]);}}
-    const c=styleOf(key).color;if(c)el.style.setProperty('--accent',COLORS[c]);else el.style.removeProperty('--accent');
+    const c=colorOf(key);if(c)el.style.setProperty('--accent',c);else el.style.removeProperty('--accent');
     if(f){const b=[...el.querySelectorAll(`[${f}]`)].find(b=>b.getAttribute(f)===fv);if(b)b.focus();}
   };
   // One project: every thread still going (the newest 12), then the one that finished last.
@@ -390,7 +408,8 @@ const wanted=()=>location.hash.slice(1);
     if(o){picking=picking===o.dataset.key?'':o.dataset.key;pickNote='';draw();return;}
     const p=ev.target.closest('.pick button');
     if(p&&picking){
-      if(p.dataset.icon)save(picking,{icon:p.dataset.icon});
+      if(p.dataset.repo)save(picking,{repo:p.dataset.repo==='off'?'off':'on'});
+      else if(p.dataset.icon)save(picking,{icon:p.dataset.icon});
       else if(p.dataset.color)save(picking,{color:p.dataset.color});
       return;
     }
@@ -416,6 +435,8 @@ const wanted=()=>location.hash.slice(1);
     docs=oneEach(all);
     draw();
   },()=>{clearTimeout(t);$('empty').textContent='Could not read progress.'});
+  // Each project's own logo and color, from its repo.
+  db.collection('brands').onSnapshot(snap=>{brands=new Map(snap.docs.map(x=>[x.id,x.data()||{}]));draw()},()=>{});
   // Each project's icon and color; the page draws without them until they arrive.
   db.collection('projects').onSnapshot(snap=>{
     saved=new Map(snap.docs.map(x=>[x.id,x.data()||{}]));restyle();

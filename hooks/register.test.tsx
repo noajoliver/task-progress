@@ -1435,3 +1435,271 @@ test('a wait that changes while a checklist update is on its way is written as i
   await settle()
   expect(waits(calls).at(-1)).toEqual('none')
 })
+
+// ---- a project's own logo and color ------------------------------------------
+
+const LOGO_SVG = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 8 8"><rect width="8" height="8" fill="#e39a52"/></svg>'
+const b64 = (text: string) => btoa(text)
+
+// A thread's folder holding one repo, shop, as a cloud thread clones it
+// beside the others: the file system the hooks see, served by the test.
+const repoFolder = (on: On, files: Record<string, string>, opts: { links?: Record<string, string> } = {}) => {
+  const all = new Map<string, string>([['shop/.git/HEAD', 'ref: refs/heads/main\n'], ...Object.entries(files).map(([p, t]) => [`shop/${p}`, t] as [string, string])])
+  // The thread's folder is where the first listing looks; paths come absolute.
+  let root: string | undefined
+  const norm = (p: string) => {
+    const at = root !== undefined && (p === root || p.startsWith(root + '/')) ? p.slice(root.length + 1) : p
+    return at.replace(/^\.\/?/, '').replace(/\/$/, '')
+  }
+  const isDir = (p: string) => p === '' || [...all.keys()].some(k => k.startsWith(p + '/'))
+  const enc = (t: string) => btoa(unescape(encodeURIComponent(t)))
+  on('fs.read', (_, e) => {
+    const t = all.get(norm(e.path))
+    if (t === undefined) return { deny: `ENOENT: ${e.path}` }
+    return { value: e.as === 'bytes' ? { base64: enc(t) } : t }
+  })
+  on('fs.exists', (_, e) => ({ value: all.has(norm(e.path)) || isDir(norm(e.path)) }))
+  on('fs.stat', (_, e) => {
+    root ??= e.path.replace(/\/$/, '')
+    const p = norm(e.path)
+    const t = all.get(p)
+    if (t === undefined && !isDir(p)) return { deny: `ENOENT: ${e.path}` }
+    // A link listed in links lands where it says, outside the folder.
+    const link = opts.links?.[p]
+    const realPath = link ?? (p === '' ? root : `${root}/${p}`)
+    return { value: { kind: t === undefined ? 'dir' : 'file', size: t === undefined ? 0 : new TextEncoder().encode(t).length, mtimeMs: 0, isLink: false, version: 1, ...(e.resolve ? { realPath } : {}) } as never }
+  })
+  on('fs.list', (_, e) => {
+    const p = norm(e.path)
+    if (!isDir(p)) return { deny: `ENOENT: ${e.path}` }
+    const names = new Map<string, boolean>()
+    for (const k of all.keys()) {
+      if (p !== '' && !k.startsWith(p + '/')) continue
+      const rest = p === '' ? k : k.slice(p.length + 1)
+      const [name, ...more] = rest.split('/')
+      names.set(name!, more.length > 0 || names.get(name!) === true)
+    }
+    return { value: [...names].map(([name, dir]) => ({ name, kind: dir ? 'dir' : 'file', size: 0, mtimeMs: 0, isLink: false }) as const) }
+  })
+}
+
+// Finding a brand reads many files: let every read answer.
+const settleBrand = async () => {
+  for (let i = 0; i < 60; i++) await settle()
+}
+
+const brandWrites = (calls: McpCall[]) => writes(calls).filter(w => String(w.path).startsWith('brands/'))
+
+test("a thread sends its repo's logo and brand color to the page, once", { options: { livePage: PER_PROJECT } }, async ($, on) => {
+  const calls: McpCall[] = []
+  engine(on)
+  artifacts(on, calls)
+  repoFolder(on, {
+    'web/public/favicon.svg': LOGO_SVG,
+    'web/public/manifest.webmanifest': JSON.stringify({ theme_color: '#16130f' }),
+    'web/src/app.css': ':root{--ground:#16130f;--accent: #E39A52;}\n:root[data-look="light"]{--accent:#a8561a}',
+  })
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await $.prompt.submit({ text: wake('chan_A1'), wait: true, origin: { kind: 'projects-relay' } })
+  await $.tool.call(card('Job\n\n✱ One'))
+  await settleBrand()
+  const sent = brandWrites(calls)
+  expect(sent.length).toBeGreaterThan(0)
+  // A later update sends it no more.
+  await $.tool.call(card('Job\n\n✓ One\n✱ Two'))
+  await settleBrand()
+  expect(brandWrites(calls)).toHaveLength(sent.length)
+  expect(new Set(sent.map(w => w.path))).toEqual(new Set(['brands/chan_A1']))
+  const data = sent.at(-1)!.data as Record<string, unknown>
+  // The stylesheet's accent wins over the manifest's toolbar color.
+  expect(data.color).toBe('#e39a52')
+  expect(data.logo).toBe(`data:image/svg+xml;base64,${b64(LOGO_SVG)}`)
+  expect(data.from).toBe('shop/web')
+})
+
+test('a repo with no logo or color sends nothing, and a file that is not what its name says is skipped', { options: { livePage: PER_PROJECT } }, async ($, on) => {
+  const calls: McpCall[] = []
+  engine(on)
+  artifacts(on, calls)
+  repoFolder(on, {
+    'logo.svg': '<html><script>alert(1)</script></html>',
+    'logo.png': 'not a png',
+    'README.md': '# Shop',
+  })
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await $.prompt.submit({ text: wake('chan_A1'), wait: true, origin: { kind: 'projects-relay' } })
+  await $.tool.call(card('Job\n\n✱ One'))
+  await settleBrand()
+  expect(brandWrites(calls)).toEqual([])
+})
+
+test('a manifest color stands in where no stylesheet names one, and a large logo is left out', { options: { livePage: PER_PROJECT } }, async ($, on) => {
+  const calls: McpCall[] = []
+  engine(on)
+  artifacts(on, calls)
+  repoFolder(on, {
+    'public/logo.svg': `<svg xmlns="http://www.w3.org/2000/svg">${' '.repeat(30 * 1024)}</svg>`,
+    'public/manifest.json': JSON.stringify({ theme_color: '#0A7' }),
+  })
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await $.prompt.submit({ text: wake('chan_A1'), wait: true, origin: { kind: 'projects-relay' } })
+  await $.tool.call(card('Job\n\n✱ One'))
+  await settleBrand()
+  expect(brandWrites(calls).at(-1)?.data).toEqual(expect.objectContaining({ color: '#00aa77', from: 'shop' }))
+  expect(brandWrites(calls).at(-1)!.data).not.toHaveProperty('logo')
+})
+
+test('a thread outside any project sends no logo or color', { options: { livePage: PAGE_ID } }, async ($, on) => {
+  const calls: McpCall[] = []
+  engine(on)
+  artifacts(on, calls)
+  repoFolder(on, { 'logo.svg': LOGO_SVG })
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await $.tool.call(card('Job\n\n✱ One'))
+  await settleBrand()
+  expect(brandWrites(calls)).toEqual([])
+})
+
+test('with no page for the project, the repo is not read', { options: { livePage: 'chan_Other=other-link' } }, async ($, on) => {
+  const calls: McpCall[] = []
+  const reads: string[] = []
+  engine(on)
+  artifacts(on, calls)
+  on('fs.list', (_, e) => {
+    reads.push(e.path)
+    return { value: [] }
+  })
+  on('fs.stat', (_, e) => {
+    reads.push(e.path)
+    return { deny: 'ENOENT' }
+  })
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await $.prompt.submit({ text: wake('chan_A1'), wait: true, origin: { kind: 'projects-relay' } })
+  await $.tool.call(card('Job\n\n✱ One'))
+  await settleBrand()
+  expect(reads).toEqual([])
+  expect(brandWrites(calls)).toEqual([])
+})
+
+// The artifacts server for the brand's own tests: one version per document,
+// a stored brand document from another folder, and writes refused on demand.
+const brandServer = (on: On, calls: McpCall[], opts: { otherFrom?: string; refuse?: () => boolean } = {}) => {
+  const versions = new Map<string, number>()
+  if (opts.otherFrom !== undefined) versions.set('brands/chan_A1', 1)
+  on('session.id', () => ({ value: 'sess/1' }))
+  on('tool.list', () => ({ value: [DB_WRITE, CHECKLIST].map(name => ({ name, description: '', mcp: true })) }))
+  on('mcp.call', (_, e) => {
+    calls.push({ server: e.server, tool: e.tool, args: e.args })
+    const text = (t: string, isError = false) => ({ value: { content: [{ type: 'text', text: t }], isError } })
+    const path = String(e.args.path ?? (e.args.ops as { path?: string }[] | undefined)?.[0]?.path)
+    if (e.tool === 'db_get') {
+      const v = versions.get(path)
+      if (v === undefined) return text('{"exists":false}')
+      return text(`{"exists":true,"version":${v}}<doc>\n{"from":${JSON.stringify(path.startsWith('brands/') ? opts.otherFrom : '')}}\n</doc>`)
+    }
+    const op = (e.args.ops as { ifVersion?: number }[])[0]!
+    if (path.startsWith('brands/') && opts.refuse?.()) return text('Refused: try later', true)
+    if (op.ifVersion !== versions.get(path)) return text('Refused: the document has changed', true)
+    const next = (versions.get(path) ?? 0) + 1
+    versions.set(path, next)
+    return text(`{"results":[{"version":${next}}]}`)
+  })
+}
+
+test("another folder's find stays on the page: a thread in a second folder keeps it", { options: { livePage: PER_PROJECT } }, async ($, on) => {
+  const calls: McpCall[] = []
+  engine(on)
+  brandServer(on, calls, { otherFrom: 'admin' })
+  repoFolder(on, { 'logo.svg': LOGO_SVG })
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await $.prompt.submit({ text: wake('chan_A1'), wait: true, origin: { kind: 'projects-relay' } })
+  await $.tool.call(card('Job\n\n✱ One'))
+  await settleBrand()
+  // The first try, with no version, is refused; nothing is written over it after.
+  expect(brandWrites(calls)).toHaveLength(1)
+  await $.tool.call(card('Job\n\n✓ One\n✱ Two'))
+  await settleBrand()
+  expect(brandWrites(calls)).toHaveLength(1)
+})
+
+test('a brand write that failed is tried again at the next update', { options: { livePage: PER_PROJECT } }, async ($, on) => {
+  const calls: McpCall[] = []
+  let refuse = true
+  engine(on)
+  brandServer(on, calls, { refuse: () => refuse })
+  repoFolder(on, { 'logo.svg': LOGO_SVG })
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await $.prompt.submit({ text: wake('chan_A1'), wait: true, origin: { kind: 'projects-relay' } })
+  await $.tool.call(card('Job\n\n✱ One'))
+  await settleBrand()
+  const failed = brandWrites(calls).length
+  expect(failed).toBeGreaterThan(0)
+  refuse = false
+  await $.tool.call(card('Job\n\n✓ One\n✱ Two'))
+  await settleBrand()
+  expect(brandWrites(calls).length).toBeGreaterThan(failed)
+  await $.tool.call(card('Job\n\n✓ One\n✓ Two'))
+  await settleBrand()
+  const after = brandWrites(calls).length
+  await $.tool.call(card('Job\n\n✓ One\n✓ Two\n✱ Three'))
+  await settleBrand()
+  expect(brandWrites(calls)).toHaveLength(after)
+})
+
+test('a logo that lands outside the folder is not read', { options: { livePage: PER_PROJECT } }, async ($, on) => {
+  const calls: McpCall[] = []
+  engine(on)
+  artifacts(on, calls)
+  repoFolder(on, { 'public/logo.svg': LOGO_SVG }, { links: { 'shop/public/logo.svg': '/home/someone/secret.svg' } })
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await $.prompt.submit({ text: wake('chan_A1'), wait: true, origin: { kind: 'projects-relay' } })
+  await $.tool.call(card('Job\n\n✱ One'))
+  await settleBrand()
+  expect(brandWrites(calls)).toEqual([])
+})
+
+test("only the default theme's color counts, and a faint one lets the search go on", { options: { livePage: PER_PROJECT } }, async ($, on) => {
+  const calls: McpCall[] = []
+  engine(on)
+  artifacts(on, calls)
+  repoFolder(on, {
+    // The top folder: a white primary, a commented brand and a dark theme's.
+    'styles.css': ':root{--primary:#ffffff}\n/* :root{--brand:#123456} */\n.dark{--brand:#f8fafc}',
+    // shadcn-style: the default theme's primary is no hex, so it is unset.
+    'web/src/app/globals.css': ':root{--primary: 222.2 47.4% 11.2%;}\n.dark{--primary:#2f6fe4}\n@theme { --color-brand: #c9348a; }',
+  })
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await $.prompt.submit({ text: wake('chan_A1'), wait: true, origin: { kind: 'projects-relay' } })
+  await $.tool.call(card('Job\n\n✱ One'))
+  await settleBrand()
+  expect(brandWrites(calls).at(-1)?.data).toEqual(expect.objectContaining({ color: '#c9348a', from: 'shop/web' }))
+})
+
+test("a theme inside a media query or under another selector is not the default", { options: { livePage: PER_PROJECT } }, async ($, on) => {
+  const calls: McpCall[] = []
+  engine(on)
+  artifacts(on, calls)
+  repoFolder(on, {
+    'styles.css': '@media (prefers-color-scheme: dark) { :root { --brand: #c9348a; } }\n.dark body { --brand: #7a4fe0; }\n:root, html { --primary: #2b9a48; }',
+  })
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await $.prompt.submit({ text: wake('chan_A1'), wait: true, origin: { kind: 'projects-relay' } })
+  await $.tool.call(card('Job\n\n✱ One'))
+  await settleBrand()
+  expect(brandWrites(calls).at(-1)?.data).toEqual(expect.objectContaining({ color: '#2b9a48' }))
+})
+
+test('the last declaration of a default theme color wins, a non-hex one unsetting it', { options: { livePage: PER_PROJECT } }, async ($, on) => {
+  const calls: McpCall[] = []
+  engine(on)
+  artifacts(on, calls)
+  repoFolder(on, {
+    'styles.css': ':root { --brand: #c9348a; --primary: #7a4fe0 } :root { --brand: #2f6fe4 } html { --primary: 222 47% 11% }',
+    'web/styles.css': ':root { --brand: #c9348a } :root { --brand: hsl(0 0% 0%) } :root { --accent: #2b9a48 }',
+  })
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await $.prompt.submit({ text: wake('chan_A1'), wait: true, origin: { kind: 'projects-relay' } })
+  await $.tool.call(card('Job\n\n✱ One'))
+  await settleBrand()
+  expect(brandWrites(calls).at(-1)?.data).toEqual(expect.objectContaining({ color: '#2f6fe4', from: 'shop' }))
+})
