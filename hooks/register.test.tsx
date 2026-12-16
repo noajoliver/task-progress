@@ -1688,3 +1688,18 @@ test("a theme inside a media query or under another selector is not the default"
   await settleBrand()
   expect(brandWrites(calls).at(-1)?.data).toEqual(expect.objectContaining({ color: '#2b9a48' }))
 })
+
+test('the last declaration of a default theme color wins, a non-hex one unsetting it', { options: { livePage: PER_PROJECT } }, async ($, on) => {
+  const calls: McpCall[] = []
+  engine(on)
+  artifacts(on, calls)
+  repoFolder(on, {
+    'styles.css': ':root { --brand: #c9348a; --primary: #7a4fe0 } :root { --brand: #2f6fe4 } html { --primary: 222 47% 11% }',
+    'web/styles.css': ':root { --brand: #c9348a } :root { --brand: hsl(0 0% 0%) } :root { --accent: #2b9a48 }',
+  })
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await $.prompt.submit({ text: wake('chan_A1'), wait: true, origin: { kind: 'projects-relay' } })
+  await $.tool.call(card('Job\n\n✱ One'))
+  await settleBrand()
+  expect(brandWrites(calls).at(-1)?.data).toEqual(expect.objectContaining({ color: '#2f6fe4', from: 'shop' }))
+})

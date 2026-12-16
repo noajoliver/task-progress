@@ -1074,15 +1074,14 @@ export const defaultBlocks = (css: string): string[] => {
 // to something other than hex counts as unset; another theme's is never used.
 export const styleColor = (css: string): string | undefined => {
   const blocks = defaultBlocks(css)
+  // The cascade: the last declaration of a name in the default theme wins.
+  const all = blocks.join(';')
   for (const name of ['brand', 'primary', 'accent']) {
-    const decl = new RegExp(`--(?:color-)?${name}(?:-color)?\\s*:\\s*([^;}]*)`)
-    for (const block of blocks) {
-      const m = decl.exec(block)
-      if (m === null) continue
-      const c = hexColor(m[1]!.replace(/!important/i, ''))
-      if (c !== undefined && colorShows(c)) return c
-      break
-    }
+    const decl = new RegExp(`--(?:color-)?${name}(?:-color)?\\s*:\\s*([^;}]*)`, 'g')
+    const last = [...all.matchAll(decl)].at(-1)
+    if (last === undefined) continue
+    const c = hexColor(last[1]!.replace(/!important/i, ''))
+    if (c !== undefined && colorShows(c)) return c
   }
   return undefined
 }
