@@ -2758,11 +2758,25 @@ test(
 test('the pane opens at the first task, not when the session starts', async ($, on) => {
   const opened: string[] = []
   engine(on, [], [], false, undefined, opened)
+  on('session.surfaces', () => ({ value: ['desktop'] }))
   await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
   await $.prompt.submit({ text: 'hello', wait: true, origin: { kind: 'composer' } })
+  await settle()
   expect(opened).toEqual([])
   await $.tool.call({ tool: 'TaskCreate', subject: 'One', description: '' } as never)
+  expect(opened).toHaveLength(1)
   await $.tool.call({ tool: 'TaskCreate', subject: 'Two', description: '' } as never)
+  expect(opened).toHaveLength(1)
+})
+
+test('in the terminal alone the pane opens at the start, as before', async ($, on) => {
+  const opened: string[] = []
+  engine(on, [], [], false, undefined, opened)
+  on('session.surfaces', () => ({ value: ['terminal'] }))
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await settle()
+  expect(opened).toHaveLength(1)
+  await $.tool.call({ tool: 'TaskCreate', subject: 'One', description: '' } as never)
   expect(opened).toHaveLength(1)
 })
 

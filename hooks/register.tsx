@@ -2141,11 +2141,15 @@ const USAGE = 'Usage: /task-progress [open | close | clear]'
 // project's coordinator, gets no empty pane. Each session's pane opens once.
 type PaneState = { auto: boolean; opened: Set<string> }
 
-async function openOnWork($: Pick<EngineInterface, 'ui' | 'state' | 'session'>, pane: PaneState): Promise<void> {
+async function openOnWork(
+  $: Pick<EngineInterface, 'ui' | 'state' | 'session'>,
+  pane: PaneState,
+  now?: Model,
+): Promise<void> {
   if (!pane.auto) return
   const session = (await $.session.id().catch(() => undefined)) ?? ''
   if (pane.opened.has(session)) return
-  const m = await read($, model)
+  const m = now ?? (await read($, model))
   if (m.tasks.length === 0 && m.agents.length === 0) return
   pane.opened.add(session)
   await $.ui.open({ id: PANE, title: TITLE }).catch(() => undefined)
@@ -2158,8 +2162,8 @@ async function updateModel(
   pane: PaneState,
   fn: (m: Model) => Model,
 ): Promise<void> {
-  await update($, model, fn)
-  await openOnWork($, pane).catch(() => undefined)
+  const m = await update($, model, fn)
+  await openOnWork($, pane, m).catch(() => undefined)
 }
 
 export const register: Register = (on, options) => {
@@ -2296,8 +2300,16 @@ export const register: Register = (on, options) => {
       name: 'task-progress',
       description: 'Open the Progress pane; "clear" forgets the tree, "close" closes the pane',
     })
-    // A reload with work already kept opens the pane at once.
-    await openOnWork($, pane).catch(() => undefined)
+    // In the terminal alone the pane opens at the start, as it always has: it
+    // waits there for a wide enough window, and no project chat runs there.
+    // Elsewhere, and on a reload with work already kept, at its first work.
+    void (async () => {
+      const surfaces = await $.session.surfaces().catch(() => [] as readonly string[])
+      if (pane.auto && surfaces.length > 0 && surfaces.every(x => x === 'terminal')) {
+        pane.opened.add((await $.session.id().catch(() => undefined)) ?? '')
+        await $.ui.open({ id: PANE, title: TITLE })
+      } else await openOnWork($, pane)
+    })().catch(() => undefined)
 
     return next(e)
   })
