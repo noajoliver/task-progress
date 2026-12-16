@@ -1,3 +1,5 @@
+<img src="assets/logo.svg" width="64" height="64" alt="Task Progress mark">
+
 # Task progress
 
 A pane of nested progress bars for a Claude Code session: the whole thread at the top, each task of the task list beneath it, subtasks under the task they belong to, and every subagent under the task it was spawned for, with the subagent's own tasks under it.
@@ -134,6 +136,10 @@ The pane draws on the terminal, the desktop app, VS Code and the mobile apps; th
 ## Development
 
 Run `claude plugin test .` and `claude plugin validate .` from the repository. `tsconfig.json` extends `.claude-plugin/types/tsconfig.json`, which Claude Code writes the first time it loads the mod (from your mods folder or with `--plugin-dir`); it is not committed.
+
+## Look
+
+The mark is `assets/logo.svg`: a red square with one full bar and two nested bars partly filled. The brand's tokens (Swiss red `#e4002b` as `--brand`, the grounds, ink, grey, amber for "waiting on you", Archivo, spacing and rules) are in `assets/tokens.css`; `page/index.html` declares the same values inline, so change both together. Since both sit where the mod's brand search looks, this project's tile on the progress page shows them.
 
 ## License
 
