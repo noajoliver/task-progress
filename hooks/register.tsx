@@ -1161,8 +1161,9 @@ const pageFor = (setting: string, project: string | undefined): string => {
 
 // What a thread finds of its project's look in the repo it works in: a small
 // logo as a data URL, a brand color as #rrggbb, and the repo folder they came
-// from. The page shows them over the picker's choice.
-export type Brand = { logo?: string; color?: string; from: string }
+// from, and how strong the find is (see brandIn), so a stronger find from
+// another repo can replace it. The page shows them over the picker's choice.
+export type Brand = { logo?: string; color?: string; from: string; score: number }
 
 // Where a repo usually keeps its logo or favicon, most specific first. Only
 // SVG and PNG: the page shows them in an <img>, where an SVG runs no script.
@@ -1518,16 +1519,37 @@ export async function findBrand($: BrandDollar): Promise<Brand | undefined> {
     const found = await brandIn($, repo)
     if (found.score > 0 && (best === undefined || found.score > best.score)) best = { from: repo === '.' ? (ownRepo ?? homeName) : repo, ...found }
   }
-  if (best === undefined) return undefined
-  const { score: _, ...brand } = best
-  return brand
+  return best
 }
 
-// The repo folder a stored brand document names, as db_get gives it.
 // Two finds come from the same repo where their names start alike: a find
 // from before 0.3.19 names the repo's app folder (shop/web), and is replaced.
 const sameRepo = (a: string | undefined, b: string): boolean => a !== undefined && a.split('/')[0] === b.split('/')[0]
 
+// How strong a stored find is. A find from before 0.3.24 kept no score: it
+// counts as the least its fields can score, 1 for a logo and 1 for a color,
+// so a manifest color alone doesn't replace an established logo and color.
+const storedScore = (text: string): { score: number; kept: boolean } => {
+  const at = /"score"\s*:\s*(\d+(?:\.\d+)?)/.exec(text)
+  if (at !== null) return { score: Number(at[1]), kept: true }
+  return { score: Number(/"logo"\s*:\s*"/.test(text)) + Number(/"color"\s*:\s*"/.test(text)), kept: false }
+}
+
+// Whether a thread's find replaces the project's stored document: a document
+// that names no repo was not written by a thread (set by hand) and stays; one
+// from the same repo is the same find again, or newer; one from another repo
+// gives way only to a stronger find, so two repos of equal strength don't take
+// turns over it. ownFolder is the thread's own folder: a find an earlier build
+// made there, before scores were kept, is replaced too, but a scored find from
+// a repo that happens to share the folder's name is compared like any other.
+export const replacesStored = (stored: string, brand: Brand, ownFolder: string): boolean => {
+  const from = storedFrom(stored)
+  if (from === undefined) return false
+  const { score, kept } = storedScore(stored)
+  return sameRepo(from, brand.from) || (!kept && sameRepo(from, ownFolder)) || brand.score > score
+}
+
+// The repo folder a stored brand document names, as db_get gives it.
 const storedFrom = (text: string): string | undefined => {
   const at = /"from"\s*:\s*("(?:[^"\\]|\\.)*")/.exec(text)
   try {
@@ -2144,9 +2166,10 @@ export const register: Register = (on, options) => {
       const project = known
       // The project's logo and color: found once a run, outside the page's
       // queue, where the thread has a page; written behind the update. A
-      // project's document keeps the first repo folder that wrote it, so threads
-      // in other folders don't take turns over it. A failed write is tried
-      // again at the next update.
+      // project's document keeps the repo whose find is strongest: another
+      // repo's find replaces it only when stronger, so threads in repos of equal
+      // strength don't take turns over it. A failed write is tried again at
+      // the next update.
       if (session !== undefined && project !== undefined && !brandBusy.has(session) && brandDone.get(session) !== true) {
         brandBusy.add(session)
         void (async () => {
@@ -2169,8 +2192,7 @@ export const register: Register = (on, options) => {
               project.id,
               pageCache,
               brandDocPath(project.id),
-              // A stored find whose folder can't be read is kept too.
-              stored => sameRepo(storedFrom(stored), brand.from) || sameRepo(storedFrom(stored), ownFolder),
+              stored => replacesStored(stored, brand, ownFolder),
             ),
           )
           if (outcome.startsWith('written') || outcome.startsWith('kept') || outcome === 'off') brandDone.set(session, true)
