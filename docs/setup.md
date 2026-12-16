@@ -141,7 +141,7 @@ Keep a checklist of four steps and mark each one as you go:
 2. Report whether TASK_PROGRESS_PAGE is set and its value, and whether the livePage option is set.
 3. Run one subagent that lists the working folder, and mark this step in progress before you start it.
 4. Report any line starting "task-progress live page" that a checklist call returned, or say there was none.
-Then end your reply with this question as its first sentence, and wait for my answer: "Did this thread show up on the progress page under this project's name?"
+Then send me a reply whose first sentence is this question, and wait for my answer: "Did this thread show up on the progress page under this project's name?"
 ```
 
 What to look for:
@@ -161,7 +161,7 @@ Keep a checklist of three steps:
 1. Report the task-progress plugin version, whether this thread runs in the cloud or on a computer, and the git repos in its working folder.
 2. Read-only: name the logo file and the brand color the task-progress brand search would pick from those repos (a logo-named SVG or PNG of 24 KB or less, and --brand, --primary or --accent in the default theme), or say there are none.
 3. Report any line starting "task-progress live page" that a checklist call returned.
-Then end your reply with this question as its first sentence, and wait for my answer: "Does this project's tile show the right name, icon and color?"
+Then send me a reply whose first sentence is this question, and wait for my answer: "Does this project's tile show the right name, icon and color?"
 ```
 
 The tile should show the project's name, and the repo's logo and color if step 2 found them. If not, use the picker in the project's view ("Name, icon and color").
