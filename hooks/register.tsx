@@ -1021,13 +1021,39 @@ export const hexColor = (raw: unknown): string | undefined => {
   return '#' + (h.length === 3 ? [...h].map(c => c + c).join('') : h)
 }
 
-// The brand color a stylesheet names: --brand, then --primary, then --accent
-// (with or without -color), each as a hex value.
+// A color shows on the page where it stands apart from both themes' grounds
+// (white and near-black, and their tiles): a toolbar's white or black, or a
+// faint hover tint, does not. The page applies the same test.
+const luminance = (hex: string): number => {
+  const [r, g, b] = [1, 3, 5].map(i => {
+    const v = parseInt(hex.slice(i, i + 2), 16) / 255
+    return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4
+  }) as [number, number, number]
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b
+}
+const GROUNDS = ['#ffffff', '#f4f3f0', '#0e0e0e', '#1a1a1a']
+export const colorShows = (hex: string): boolean =>
+  GROUNDS.every(g => {
+    const [x, y] = [luminance(hex), luminance(g)]
+    return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05) >= 1.8
+  })
+
+// The brand color a stylesheet's default theme names: in its :root, html,
+// body or @theme blocks, comments left out, --brand, then --primary, then
+// --accent (with or without color- or -color). A name the default theme sets
+// to something other than hex counts as unset; another theme's is never used.
 export const styleColor = (css: string): string | undefined => {
+  const plain = css.replace(/\/\*[\s\S]*?\*\//g, '')
+  const blocks = [...plain.matchAll(/(?:^|[}\s;])(?::root|html|body|@theme(?:\s+[a-z-]+)?)\s*\{([^{}]*)\}/g)].map(m => m[1]!)
   for (const name of ['brand', 'primary', 'accent']) {
-    const m = new RegExp(`--(?:color-)?${name}(?:-color)?\\s*:\\s*(#[0-9a-fA-F]{3,6})\\b\\s*[;}]`).exec(css)
-    const c = hexColor(m?.[1])
-    if (c !== undefined) return c
+    const decl = new RegExp(`--(?:color-)?${name}(?:-color)?\\s*:\\s*([^;}]*)`)
+    for (const block of blocks) {
+      const m = decl.exec(block)
+      if (m === null) continue
+      const c = hexColor(m[1]!.replace(/!important/i, ''))
+      if (c !== undefined && colorShows(c)) return c
+      break
+    }
   }
   return undefined
 }
@@ -1035,9 +1061,20 @@ export const styleColor = (css: string): string | undefined => {
 // What finding a brand reads of the file system.
 type BrandDollar = Pick<EngineInterface, 'fs'>
 
+// The thread's folder as it really is, for keeping reads inside it.
+async function homeOf($: BrandDollar): Promise<string | undefined> {
+  return (await $.fs.stat('.', { resolve: true }).catch(() => undefined))?.realPath
+}
+
+// A file to read: no link, and landing inside the thread's folder, so a repo
+// can't point a logo at a file elsewhere on the machine.
 async function isFile($: BrandDollar, path: string, max: number): Promise<boolean> {
-  const st = await $.fs.stat(path).catch(() => undefined)
-  return st !== undefined && st.kind === 'file' && st.size > 0 && st.size <= max
+  const st = await $.fs.stat(path, { resolve: true }).catch(() => undefined)
+  if (st === undefined || st.isLink || st.kind !== 'file' || st.size <= 0 || st.size > max) return false
+  const home = await homeOf($)
+  const real = st.realPath?.replace(/\\/g, '/')
+  const base = home?.replace(/\\/g, '/').replace(/\/$/, '')
+  return real !== undefined && base !== undefined && real.startsWith(base + '/')
 }
 
 const PNG_SIGNATURE = 'iVBORw0KGgo'
@@ -1081,7 +1118,7 @@ async function colorIn($: BrandDollar, root: string): Promise<string | undefined
     if (!(await isFile($, path, STYLE_MAX))) continue
     try {
       const c = hexColor((JSON.parse(await $.fs.read(path)) as { theme_color?: unknown }).theme_color)
-      if (c !== undefined) return c
+      if (c !== undefined && colorShows(c)) return c
     } catch {
       // Not JSON: no color here.
     }
@@ -1109,6 +1146,12 @@ async function reposOf($: BrandDollar): Promise<string[]> {
 // The first repo that has a logo or a color gives both: from its top folder,
 // else from the first of its app folders that has one. Each from one folder.
 export async function findBrand($: BrandDollar): Promise<Brand | undefined> {
+  // A repo is named by its own folder's name, the thread's folder too, so two
+  // threads in the same repo agree and two in different repos don't.
+  const home = (await homeOf($))?.replace(/\\/g, '/').replace(/\/$/, '') ?? ''
+  const homeName = home.slice(home.lastIndexOf('/') + 1) || '.'
+  // A folder inside the thread's own repo is named under that repo's name.
+  const named = (repo: string, root: string): string => (repo !== '.' ? root : root === '.' ? homeName : `${homeName}/${root}`)
   for (const repo of await reposOf($)) {
     for (const root of [repo, ...APP_DIRS.map(d => joinPath(repo, d))]) {
       if (root !== repo && !(await $.fs.exists(root).catch(() => false))) continue
@@ -1119,7 +1162,7 @@ export async function findBrand($: BrandDollar): Promise<Brand | undefined> {
       }
       const color = await colorIn($, root).catch(() => undefined)
       if (logo !== undefined || color !== undefined)
-        return { ...(logo === undefined ? {} : { logo }), ...(color === undefined ? {} : { color }), from: root }
+        return { from: named(repo, root), ...(color === undefined ? {} : { color }), ...(logo === undefined ? {} : { logo }) }
     }
   }
   return undefined
@@ -1678,7 +1721,8 @@ export const register: Register = (on, options) => {
               project.id,
               pageCache,
               brandDocPath(project.id),
-              stored => storedFrom(stored) === undefined || storedFrom(stored) === brand.from,
+              // A stored find whose folder can't be read is kept too.
+              stored => storedFrom(stored) === brand.from,
             ),
           )
           if (outcome.startsWith('written') || outcome.startsWith('kept') || outcome === 'off') brandDone.set(session, true)

@@ -1443,7 +1443,7 @@ const b64 = (text: string) => btoa(text)
 
 // A thread's folder holding one repo, shop, as a cloud thread clones it
 // beside the others: the file system the hooks see, served by the test.
-const repoFolder = (on: On, files: Record<string, string>) => {
+const repoFolder = (on: On, files: Record<string, string>, opts: { links?: Record<string, string> } = {}) => {
   const all = new Map<string, string>([['shop/.git/HEAD', 'ref: refs/heads/main\n'], ...Object.entries(files).map(([p, t]) => [`shop/${p}`, t] as [string, string])])
   // The thread's folder is where the first listing looks; paths come absolute.
   let root: string | undefined
@@ -1460,13 +1460,16 @@ const repoFolder = (on: On, files: Record<string, string>) => {
   })
   on('fs.exists', (_, e) => ({ value: all.has(norm(e.path)) || isDir(norm(e.path)) }))
   on('fs.stat', (_, e) => {
+    root ??= e.path.replace(/\/$/, '')
     const p = norm(e.path)
     const t = all.get(p)
     if (t === undefined && !isDir(p)) return { deny: `ENOENT: ${e.path}` }
-    return { value: { kind: t === undefined ? 'dir' : 'file', size: t === undefined ? 0 : new TextEncoder().encode(t).length, mtimeMs: 0, isLink: false, version: 1 } as never }
+    // A link listed in links lands where it says, outside the folder.
+    const link = opts.links?.[p]
+    const realPath = link ?? (p === '' ? root : `${root}/${p}`)
+    return { value: { kind: t === undefined ? 'dir' : 'file', size: t === undefined ? 0 : new TextEncoder().encode(t).length, mtimeMs: 0, isLink: false, version: 1, ...(e.resolve ? { realPath } : {}) } as never }
   })
   on('fs.list', (_, e) => {
-    root ??= e.path.replace(/\/$/, '')
     const p = norm(e.path)
     if (!isDir(p)) return { deny: `ENOENT: ${e.path}` }
     const names = new Map<string, boolean>()
@@ -1641,4 +1644,33 @@ test('a brand write that failed is tried again at the next update', { options: {
   await $.tool.call(card('Job\n\n✓ One\n✓ Two\n✱ Three'))
   await settleBrand()
   expect(brandWrites(calls)).toHaveLength(after)
+})
+
+test('a logo that lands outside the folder is not read', { options: { livePage: PER_PROJECT } }, async ($, on) => {
+  const calls: McpCall[] = []
+  engine(on)
+  artifacts(on, calls)
+  repoFolder(on, { 'public/logo.svg': LOGO_SVG }, { links: { 'shop/public/logo.svg': '/home/someone/secret.svg' } })
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await $.prompt.submit({ text: wake('chan_A1'), wait: true, origin: { kind: 'projects-relay' } })
+  await $.tool.call(card('Job\n\n✱ One'))
+  await settleBrand()
+  expect(brandWrites(calls)).toEqual([])
+})
+
+test("only the default theme's color counts, and a faint one lets the search go on", { options: { livePage: PER_PROJECT } }, async ($, on) => {
+  const calls: McpCall[] = []
+  engine(on)
+  artifacts(on, calls)
+  repoFolder(on, {
+    // The top folder: a white primary, a commented brand and a dark theme's.
+    'styles.css': ':root{--primary:#ffffff}\n/* :root{--brand:#123456} */\n.dark{--brand:#f8fafc}',
+    // shadcn-style: the default theme's primary is no hex, so it is unset.
+    'web/src/app/globals.css': ':root{--primary: 222.2 47.4% 11.2%;}\n.dark{--primary:#2f6fe4}\n@theme { --color-brand: #c9348a; }',
+  })
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await $.prompt.submit({ text: wake('chan_A1'), wait: true, origin: { kind: 'projects-relay' } })
+  await $.tool.call(card('Job\n\n✱ One'))
+  await settleBrand()
+  expect(brandWrites(calls).at(-1)?.data).toEqual(expect.objectContaining({ color: '#c9348a', from: 'shop/web' }))
 })
