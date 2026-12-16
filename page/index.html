@@ -104,9 +104,9 @@ const isRefill=d=>d.source==='refresh';
 // list comes newest first.
 const oneEach=list=>{const seen=new Set();return list.filter(x=>{const t=threadOf(x.d);if(!t)return true;if(seen.has(t))return false;seen.add(t);return true})};
 // When a document was written, for ordering: an unreadable time counts as
-// oldest, and one ahead of the clock as now, so no guessed time outranks a
-// thread's own later writes for long.
-const at=d=>{const t=Date.parse(d.updatedAt);return Number.isFinite(t)?Math.min(t,Date.now()):-Infinity};
+// oldest, and so does a refresh dated ahead of the clock (a guessed time), so
+// it never outranks the thread's own writes. A thread's own time stands as written.
+const at=d=>{const t=Date.parse(d.updatedAt);return !Number.isFinite(t)||isRefill(d)&&t>Date.now()?-Infinity:t};
 const keyOf=d=>{const id=d.project&&typeof d.project.id==='string'?d.project.id:'';return /^chan_[A-Za-z0-9]+$/.test(id)?id:''};
 const viewOf=key=>key?'p-'+key.slice(5):'no-project';
 // A thread's own view: #t- and its document's id, each character but a letter
