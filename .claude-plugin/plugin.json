@@ -1,11 +1,14 @@
 {
   "name": "task-progress",
-  "version": "0.3.26",
+  "displayName": "Task Progress",
+  "version": "1.0.0",
   "description": "A pane of nested progress bars: the thread's tasks, their subtasks, and the subagents working on them.",
   "author": {
     "name": "noajoliver",
     "url": "https://github.com/noajoliver"
   },
+  "homepage": "https://github.com/noajoliver/task-progress",
+  "repository": "https://github.com/noajoliver/task-progress",
   "license": "MIT",
   "types": "./types/index.d.ts",
   "userConfig": {

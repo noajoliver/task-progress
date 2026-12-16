@@ -31,9 +31,10 @@ Opening:
   three separate commands, run from the repo root:
   - `claude plugin test .` runs the mod's tests. It does not type-check: a
     type error still passes.
-  - `claude plugin validate .` checks `plugin.json`, `marketplace.json` and
-    `hooks/hooks.json`. Its warnings that CLAUDE.md isn't loaded as context and
-    that there is no icon are expected.
+  - `claude plugin validate . --strict` checks `plugin.json`,
+    `marketplace.json` and `hooks/hooks.json`, and must pass: the plugin
+    directory applies the same rules. This file lives in `.claude/` so that
+    it doesn't trip the plugin-root CLAUDE.md warning.
   - `npx -p typescript tsc --noEmit -p .` type-checks. `tsconfig.json`
     extends `.claude-plugin/types/tsconfig.json`, which Claude Code writes
     (gitignored) the first time it loads the mod, so load the mod once in a
@@ -45,7 +46,9 @@ Opening:
   computer.
 - No secrets or real user data in the diff.
 - A change to the mod's behavior, options or install steps updates
-  `README.md`. A change users should pick up bumps `version` in
+  `README.md`. A change to what the mod reads, changes or sends updates the
+  README's "What it runs, reads and sends" section, which the plugin
+  directory's security scan holds the code to. A change users should pick up bumps `version` in
   `.claude-plugin/plugin.json`.
 - The body follows `.github/pull_request_template.md`. Numbers are reported as
   measured.
