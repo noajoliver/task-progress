@@ -1182,11 +1182,23 @@ export type TeamState = {
   cache: PageCache
   member?: { slug: string; id: string }
   listed: Set<string>
-  switches: Map<string, { at: number; on: boolean }>
+  switches: Map<string, { at: number; on: boolean; looks: Looks }>
   wrote: Set<string>
+  copied: Map<string, string>
 }
 
-export const newTeamState = (): TeamState => ({ cache: {}, listed: new Set(), switches: new Map(), wrote: new Set() })
+export const newTeamState = (): TeamState => ({
+  cache: {},
+  listed: new Set(),
+  switches: new Map(),
+  wrote: new Set(),
+  copied: new Map(),
+})
+
+// A project's look on the thread's own page, as the team page takes it: its
+// picks (projects/<id>) whole, and its repo brand's logo and color only (not
+// which repo they came from, nor how strong the find was).
+type Looks = { projects?: Record<string, unknown>; brands?: Record<string, unknown> }
 
 // A switch is read again once this old, so turning it on or off takes effect
 // within a minute.
@@ -1221,8 +1233,8 @@ const storedDoc = (text: string): Record<string, unknown> | undefined => {
 }
 
 // Whether a project is switched onto the team page, read from the thread's
-// own page. No own page, or a project never switched on, is off. A read that
-// fails keeps the last answer.
+// own page, with the project's look there. No own page, or a project never
+// switched on, is off. A read that fails keeps the last answer.
 async function teamSwitch(
   $: PageDollar,
   option: string,
@@ -1230,20 +1242,32 @@ async function teamSwitch(
   personal: PageCache,
   team: TeamState,
   now: number,
-): Promise<boolean> {
+): Promise<{ on: boolean; looks: Looks }> {
   const was = team.switches.get(project)
-  if (was !== undefined && now - was.at < SWITCH_TTL) return was.on
+  const last = { on: was?.on ?? false, looks: was?.looks ?? {} }
+  if (was !== undefined && now - was.at < SWITCH_TTL) return last
   const link = await pageLinkOf($, option, project)
   let on = false
+  const looks: Looks = {}
   if (link !== '') {
     const at = await pageAt($, link, personal)
-    if (typeof at === 'string') return was?.on ?? false
+    if (typeof at === 'string') return last
     const got = await $.mcp.call(at.server, 'db_get', { slug: at.page.slug, path: `projects/${project}` })
-    if (got.isError) return was?.on ?? false
-    on = storedDoc(textOf(got))?.team === true
+    if (got.isError) return last
+    looks.projects = storedDoc(textOf(got))
+    on = looks.projects?.team === true
+    if (on) {
+      const brand = await $.mcp.call(at.server, 'db_get', { slug: at.page.slug, path: brandDocPath(project) })
+      const stored = brand.isError ? was?.looks.brands : storedDoc(textOf(brand))
+      const { logo, color, updatedAt } = stored ?? {}
+      const kept = Object.fromEntries(
+        Object.entries({ logo, color, updatedAt }).filter(([, v]) => typeof v === 'string'),
+      )
+      if (Object.keys(kept).length > 0) looks.brands = kept
+    }
   }
-  team.switches.set(project, { at: now, on })
-  return on
+  team.switches.set(project, { at: now, on, looks })
+  return { on, looks }
 }
 
 // Whether a document is no longer on a page (cleared there).
@@ -1267,7 +1291,7 @@ async function writeTeam(
   const link = await teamSettingOf($, teamOption)
   if (link === '' || project === undefined) return 'off'
   const now = await $.clock.now()
-  const on = await teamSwitch($, option, project, personal, team, now)
+  const { on, looks } = await teamSwitch($, option, project, personal, team, now)
   if (!on && team.wrote.size === 0) return 'off'
   const at = await pageAt($, link, team.cache)
   if (typeof at === 'string') return at
@@ -1312,7 +1336,19 @@ async function writeTeam(
     team.listed.add(at.page.slug)
   }
   const wrote = await writeAt($, link, change, team.cache, path)
-  if (wrote.startsWith('written')) team.wrote.add(path)
+  if (!wrote.startsWith('written')) return wrote
+  team.wrote.add(path)
+  // The project's look goes with it, written again only when it changed.
+  for (const kind of ['projects', 'brands'] as const) {
+    const doc = looks[kind]
+    if (doc === undefined) continue
+    const at = `people/${team.member.id}/${kind}/${project}`
+    const text = JSON.stringify(doc)
+    if (team.copied.get(at) === text) continue
+    const copied = await writeAt($, link, { op: 'set', data: doc }, team.cache, at)
+    if (!copied.startsWith('written')) return copied
+    team.copied.set(at, text)
+  }
   return wrote
 }
 
@@ -1726,7 +1762,7 @@ const brandDocPath = (project: string): string => `brands/${project}`
 // A change is an update, which the artifacts server refuses where the document
 // is gone (cleared from the page): a wait never brings a cleared card back.
 type PageChange =
-  | { op: 'set'; data: PageDoc | (Brand & { updatedAt: string }) | { updatedAt: string } }
+  | { op: 'set'; data: PageDoc | (Brand & { updatedAt: string }) | { updatedAt: string } | Record<string, unknown> }
   | { op: 'update'; data: Record<string, unknown> }
   | { op: 'delete' }
 

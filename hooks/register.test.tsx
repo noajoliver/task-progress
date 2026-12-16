@@ -882,7 +882,7 @@ type McpCall = { server: string; tool: string; args: Record<string, unknown> }
 
 // The page writes run behind the checklist call: let them finish.
 const settle = async () => {
-  for (let i = 0; i < 500; i++) await Promise.resolve()
+  for (let i = 0; i < 2000; i++) await Promise.resolve()
 }
 
 // The artifacts server beneath the page writer: get_artifact gives the page's
@@ -2409,10 +2409,13 @@ test(
     expect(team.map(w => `${w.op} ${w.path}`)).toEqual([
       'set people/u_me',
       'set people/u_me/progress/sess_1',
+      'set people/u_me/projects/chan_A1',
       'set people/u_me/progress/sess_1',
     ])
     expect(team[1]!.data).toMatchObject({ title: 'Job', project: { id: 'chan_A1', name: 'Shop' } })
-    expect(team[2]!.ifVersion).toBe(1)
+    // The project's picks go with it, once while they stay the same.
+    expect(team[2]!.data).toEqual({ team: true, color: 'red' })
+    expect(team[3]!.ifVersion).toBe(1)
     // The member's id is asked once, and the switch is read from the own page.
     expect(calls.filter(c => c.tool === 'db_whoami').map(c => c.args.slug)).toEqual([TEAM_ID])
     expect(calls.filter(c => c.tool === 'db_get' && c.args.path === 'projects/chan_A1').map(c => c.args.slug)).toEqual([PAGE_ID])
@@ -2460,7 +2463,7 @@ test('TASK_PROGRESS_TEAM_PAGE sets the team page when the option is empty', { op
   await $.prompt.submit({ text: wake('chan_A1'), wait: true, origin: { kind: 'projects-relay' } })
   await $.tool.call(card('Job\n\n✱ One'))
   await settle()
-  expect(teamWrites(calls).map(w => w.path)).toEqual(['people/u_me', 'people/u_me/progress/sess_1'])
+  expect(teamWrites(calls).map(w => w.path)).toEqual(['people/u_me', 'people/u_me/progress/sess_1', 'people/u_me/projects/chan_A1'])
 })
 
 test(
@@ -2480,19 +2483,19 @@ test(
     t += 30 * 1000
     await $.tool.call(card('Job\n\n✱ One\n○ Two'))
     await settle()
-    expect(teamWrites(calls).map(w => `${w.op} ${w.path}`)).toEqual(['set people/u_me', 'set people/u_me/progress/sess_1', 'set people/u_me/progress/sess_1'])
+    expect(teamWrites(calls).map(w => `${w.op} ${w.path}`)).toEqual(['set people/u_me', 'set people/u_me/progress/sess_1', 'set people/u_me/projects/chan_A1', 'set people/u_me/progress/sess_1'])
     t += 60 * 1000
     await $.tool.call(card('Job\n\n✓ One\n○ Two'))
     await settle()
     const team = teamWrites(calls)
-    expect(team.map(w => `${w.op} ${w.path}`).slice(3)).toEqual(['delete people/u_me/progress/sess_1'])
-    expect(team[3]!.ifVersion).toBe(2)
+    expect(team.map(w => `${w.op} ${w.path}`).slice(4)).toEqual(['delete people/u_me/progress/sess_1'])
+    expect(team[4]!.ifVersion).toBe(2)
     expect(docs.has(`${TEAM_ID} people/u_me/progress/sess_1`)).toBe(false)
     // Off, later updates leave the team page alone.
     t += 60 * 1000
     await $.tool.call(card('Job\n\n✓ One\n✓ Two'))
     await settle()
-    expect(teamWrites(calls)).toHaveLength(4)
+    expect(teamWrites(calls)).toHaveLength(5)
   },
 )
 
@@ -2530,10 +2533,11 @@ test('a wait reaches the team page too, once its thread has written there', { op
   expect(team.map(w => `${w.op} ${w.path}`)).toEqual([
     'set people/u_me',
     'set people/u_me/progress/sess_1',
+    'set people/u_me/projects/chan_A1',
     'update people/u_me/progress/sess_1',
   ])
-  expect(team[2]!.data).toMatchObject({ waiting: { kind: 'decision', text: 'Which layout?' } })
-  expect(team[2]!.ifVersion).toBe(1)
+  expect(team[3]!.data).toMatchObject({ waiting: { kind: 'decision', text: 'Which layout?' } })
+  expect(team[3]!.ifVersion).toBe(1)
 })
 
 test(
@@ -2579,5 +2583,37 @@ test(
     const team = teamWrites(calls).filter(w => w.path === 'people/u_me/progress/sess_1')
     expect(team.at(-1)).toMatchObject({ op: 'update', data: { waiting: { kind: 'decision' } } })
     expect(docs.get(`${TEAM_ID} people/u_me/progress/sess_1`)?.version).toBe(5)
+  },
+)
+
+test(
+  "a project's picks and repo logo and color reach the team page, again when they change",
+  { options: { livePage: PAGE_ID, teamPage: TEAM_ID } },
+  async ($, on) => {
+    const calls: McpCall[] = []
+    let t = 1_800_000_000_000
+    engine(on, [], [], false, () => t)
+    const docs = twoPages(on, calls, {
+      'projects/chan_A1': { team: true, icon: '🛒' },
+      'brands/chan_A1': { logo: 'data:image/png;base64,AAAA', color: '#2f6fe4', from: 'shop', score: 3, updatedAt: '2026-12-16T00:00:00.000Z' },
+    })
+    await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+    await $.prompt.submit({ text: wake('chan_A1'), wait: true, origin: { kind: 'projects-relay' } })
+    await $.tool.call(card('Job\n\n✱ One'))
+    await settle()
+    const looks = () => teamWrites(calls).filter(w => /\/(projects|brands)\//.test(String(w.path)))
+    // The brand goes without the repo it came from or its strength.
+    expect(looks().map(w => [w.path, w.data])).toEqual([
+      ['people/u_me/projects/chan_A1', { team: true, icon: '🛒' }],
+      ['people/u_me/brands/chan_A1', { logo: 'data:image/png;base64,AAAA', color: '#2f6fe4', updatedAt: '2026-12-16T00:00:00.000Z' }],
+    ])
+    // A new pick on the own page reaches the team page once a minute has passed.
+    docs.set(`${PAGE_ID} projects/chan_A1`, { version: 2, data: { team: true, icon: '📦' } })
+    t += 61 * 1000
+    await $.tool.call(card('Job\n\n✓ One'))
+    await settle()
+    expect(looks().map(w => w.path)).toEqual(['people/u_me/projects/chan_A1', 'people/u_me/brands/chan_A1', 'people/u_me/projects/chan_A1'])
+    expect(looks()[2]!.data).toEqual({ team: true, icon: '📦' })
+    expect(looks()[2]!.ifVersion).toBe(1)
   },
 )
