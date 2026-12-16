@@ -2728,3 +2728,23 @@ test(
     ])
   },
 )
+
+test(
+  'a pick changed while a thread waits reaches the team page with the wait',
+  { options: { livePage: PAGE_ID, teamPage: TEAM_ID } },
+  async ($, on) => {
+    const calls: McpCall[] = []
+    let t = 1_800_000_000_000
+    engine(on, [], [], false, () => t)
+    const docs = twoPages(on, calls, { 'projects/chan_A1': { team: true, icon: '🛒' } })
+    await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+    await $.prompt.submit({ text: personWake, wait: true, origin: { kind: 'projects-relay' } })
+    await $.tool.call(card('Job\n\n✱ One'))
+    await settle()
+    docs.set(`${PAGE_ID} projects/chan_A1`, { version: 2, data: { team: true, icon: '📦' } })
+    t += 61 * 1000
+    await $.tool.call({ tool: DECIDE, question: 'Which layout?', options: [], recommended: 0 } as never)
+    await settle()
+    expect(docs.get(`${TEAM_ID} people/u_me/projects/chan_A1`)?.data).toEqual({ team: true, icon: '📦' })
+  },
+)

@@ -1346,8 +1346,13 @@ async function writeTeam(
   // brings the card back.
   if (change.op === 'update') {
     const wrote = await writeAt($, link, change, team.cache, path)
-    if (wrote.startsWith('written')) team.wrote.add(path)
-    else if (await clearedAt($, at, path)) {
+    if (wrote.startsWith('written')) {
+      team.wrote.add(path)
+      // A pick changed while the thread waits reaches the team page too.
+      const synced = await syncLooks($, at, link, team, team.member.id, project, looks)
+      return synced.startsWith('failed') ? synced : wrote
+    }
+    if (await clearedAt($, at, path)) {
       team.wrote.delete(path)
       return `kept: ${path} was cleared`
     }
