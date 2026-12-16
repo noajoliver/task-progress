@@ -1202,7 +1202,7 @@ export const newTeamState = (): TeamState => ({
 // A project's look on the thread's own page, as the team page takes it: its
 // picks (projects/<id>) whole, and its repo brand's logo and color only (not
 // which repo they came from, nor how strong the find was).
-type Looks = { projects?: Record<string, unknown>; brands?: Record<string, unknown> }
+type Looks = { projects?: Record<string, unknown>; brands?: Record<string, unknown>; unread?: true }
 
 // A switch is read again once this old, so turning it on or off takes effect
 // within a minute.
@@ -1269,6 +1269,9 @@ async function teamSwitch(
     // A repo brand its person turned off ("Use my picks instead") stays home.
     if (on && looks.projects?.repo !== 'off') {
       const brand = await $.mcp.call(at.server, 'db_get', { slug: at.page.slug, path: brandDocPath(project) })
+      // A read that fails keeps the last brand, or, with none, leaves the
+      // team page's copy as it is this time.
+      if (brand.isError && was?.looks.brands === undefined) looks.unread = true
       const stored = brand.isError ? was?.looks.brands : storedDoc(textOf(brand))
       const { logo, color, updatedAt } = stored ?? {}
       const kept = Object.fromEntries(
@@ -1385,6 +1388,7 @@ async function syncLooks(
   looks: Looks,
 ): Promise<string> {
   for (const kind of ['projects', 'brands'] as const) {
+    if (kind === 'brands' && looks.unread === true) continue
     const doc = looks[kind]
     const path = `people/${member}/${kind}/${project}`
     const key = `${at.page.slug} ${path}`

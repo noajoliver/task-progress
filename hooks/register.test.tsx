@@ -2702,3 +2702,29 @@ test(
     expect(checks()).toBe(before)
   },
 )
+
+test(
+  "a failed read of the own page's logo leaves the team page's copy as it is",
+  { options: { livePage: PAGE_ID, teamPage: TEAM_ID } },
+  async ($, on) => {
+    const calls: McpCall[] = []
+    engine(on)
+    on('mcp.call', { tool: 'db_get' }, (_, e, next) =>
+      e.args.path === 'brands/chan_A1'
+        ? { value: { content: [{ type: 'text', text: 'Server error' }], isError: true } }
+        : next(e),
+    )
+    const docs = twoPages(on, calls, { 'projects/chan_A1': { team: true } })
+    docs.set(`${TEAM_ID} people/u_me/brands/chan_A1`, { version: 1, data: { color: '#2f6fe4' } })
+    await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+    await $.prompt.submit({ text: wake('chan_A1'), wait: true, origin: { kind: 'projects-relay' } })
+    await $.tool.call(card('Job\n\n✱ One'))
+    await settle()
+    expect([...docs.keys()].filter(k => k.startsWith(TEAM_ID)).map(k => k.slice(TEAM_ID.length + 1)).sort()).toEqual([
+      'people/u_me',
+      'people/u_me/brands/chan_A1',
+      'people/u_me/progress/sess_1',
+      'people/u_me/projects/chan_A1',
+    ])
+  },
+)
