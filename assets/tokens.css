@@ -1,0 +1,44 @@
+/* Task Progress: the brand's tokens.
+   The progress page (page/index.html) is one file, so it declares the same
+   values in its own :root rather than importing this sheet; change both
+   together. The mod reads --brand from here to color this project's tile. */
+:root {
+  color-scheme: light dark;
+
+  /* Brand */
+  --brand: #e4002b;          /* Swiss red: the mark, the overall bar, the step in progress */
+  --brand-tint: #f28095;     /* the mark's unfilled track only */
+
+  /* Grounds and ink, light then dark */
+  --bg: light-dark(#ffffff, #0e0e0e);
+  --tile: light-dark(#f4f3f0, #1a1a1a);
+  --ink: light-dark(#111111, #f2f2f2);
+  --grey: light-dark(#6b6b6b, #8f8f8f);
+  --line: light-dark(#e3e3e3, #2a2a2a);
+
+  /* Signal: amber means "waiting on you", and nothing else */
+  --warn: light-dark(#8a5a00, #ffc94d);
+
+  /* Project colors a person can pick for a project without its own brand */
+  --project-aqua: #0e9aa7;
+  --project-blue: #2f6fe4;
+  --project-green: #2b9a48;
+  --project-magenta: #c9348a;
+  --project-orange: #e8590c;
+  --project-red: #e4002b;
+  --project-violet: #7a4fe0;
+
+  /* Type: Archivo (Google Fonts), wide 112% for display */
+  --font: Archivo, system-ui, sans-serif;
+
+  /* Space and rules */
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 16px;
+  --space-4: 24px;
+  --space-5: 32px;
+  --space-6: 48px;
+  --rule-top: 10px;          /* the page's top rule */
+  --rule-tile: 4px;          /* a tile's top rule, in its project color */
+  --radius: 0;               /* square everywhere; only a project icon rounds, at 24% */
+}
