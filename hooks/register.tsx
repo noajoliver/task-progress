@@ -1038,13 +1038,42 @@ export const colorShows = (hex: string): boolean =>
     return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05) >= 1.8
   })
 
+// The bodies of a stylesheet's top-level rules for the default theme: a
+// selector list of :root, html or body alone, or @theme, outside any @media,
+// @supports or other block; comments left out, nested rules cut away.
+const DEFAULT_SELECTOR = /^(?:@theme(?:\s+[a-z-]+)?|(?::root|html|body)(?:\s*,\s*(?::root|html|body))*)$/
+export const defaultBlocks = (css: string): string[] => {
+  const plain = css.replace(/\/\*[\s\S]*?\*\//g, '')
+  const out: string[] = []
+  // Each open block: whether it is a default one, and its own text so far.
+  const open: { isDefault: boolean; text: string }[] = []
+  let since = 0
+  for (let i = 0; i < plain.length; i++) {
+    const ch = plain[i]
+    if (ch === '{') {
+      const head = plain.slice(since, i).replace(/^[\s\S]*[;{}]/, '').trim()
+      const isDefault = open.length === 0 && DEFAULT_SELECTOR.test(head)
+      if (open.length > 0) open[open.length - 1]!.text += plain.slice(since, i).replace(/[^;{}]*$/, '')
+      open.push({ isDefault, text: '' })
+      since = i + 1
+    } else if (ch === '}') {
+      const block = open.pop()
+      if (block !== undefined) {
+        block.text += plain.slice(since, i)
+        if (block.isDefault) out.push(block.text)
+      }
+      since = i + 1
+    }
+  }
+  return out
+}
+
 // The brand color a stylesheet's default theme names: in its :root, html,
 // body or @theme blocks, comments left out, --brand, then --primary, then
 // --accent (with or without color- or -color). A name the default theme sets
 // to something other than hex counts as unset; another theme's is never used.
 export const styleColor = (css: string): string | undefined => {
-  const plain = css.replace(/\/\*[\s\S]*?\*\//g, '')
-  const blocks = [...plain.matchAll(/(?:^|[}\s;])(?::root|html|body|@theme(?:\s+[a-z-]+)?)\s*\{([^{}]*)\}/g)].map(m => m[1]!)
+  const blocks = defaultBlocks(css)
   for (const name of ['brand', 'primary', 'accent']) {
     const decl = new RegExp(`--(?:color-)?${name}(?:-color)?\\s*:\\s*([^;}]*)`)
     for (const block of blocks) {
