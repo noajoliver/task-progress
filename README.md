@@ -63,6 +63,21 @@ Only the thread server's tools count (`mcp__hearthbot__…`, or a server that al
 
 On the dashboard a "Waiting on you" box above the tiles lists every waiting thread, with its project, what it asks, since when, an "Open thread" link to the thread in the Projects app and a link to its progress; the figures above count them, and their lines on the tiles say "Waiting on you". In a project's view and a thread's own view, a waiting thread's card has the ask above its bar, and waiting threads come first, finished or not. The browser tab's title starts with how many threads wait, such as `(2) All projects: live progress`. A waiting thread is never greyed out for going quiet; one that has waited 30 minutes gets a Clear button, in case it ended without a word. The thread's own checklist card is left as it is: the thread already shows its decision card, question or prompt there.
 
+### Threads that were already running
+
+A thread loads the mod once, when it starts, so one already running when you update the mod keeps its old version, and one started before you installed the mod writes nothing. Nothing reloads it: a plugin from claude.ai is copied into the session at its start, and only a plugin loaded straight from a folder (`--plugin-dir`, a mods folder) reloads while a session runs.
+
+To put such threads on the page, ask the project's chat to refresh it. The project's coordinator sees every thread of its project, so paste this there (or keep it in the project's instructions and just say "refresh the progress page"):
+
+```
+Refresh the progress page <page link>: for each thread of this project that list_threads shows working or blocked, read its latest checklist (read_thread: the newest message whose body is {"kind":"status","text":…}) and write progress/fill-<thread id> on that page with db_write (with the document's version when it exists) as:
+{ "source": "refresh", "title": the checklist's first line (or the thread's title), "project": { "id": this project's chan_ id, "name": this project's name }, "thread": the thread's cmsg_ id, "updatedAt": now, ISO, "done", "total", "pct": counted over the steps with no sub-steps,
+  "steps": [ { "label": the step's text without its marks, "state": ✓ done, ✱ active, ○ todo, "depth": its nesting, from 0 } ] }
+and for a blocked thread add "waiting": { "kind": "question", "text": what it last asked, cut to 200 characters, "since": when it asked, ISO }.
+```
+
+A refresh is a snapshot: the card says "refreshed" with its time, and greys out like any card once 30 minutes pass without another. A refresh covers one project, since a project's chat sees only its own threads, and it writes only to a page the account can write to (your own, or one shared with you as an editor). Where a thread has more than one document (its own from 0.3.13, which names the thread, and a refresh's), the page shows the newest as that thread's card (a refresh dated ahead of the clock counts as oldest). Clear removes that card and the thread's refreshes; the thread's own document comes back at its next checklist update. A refreshed wait lapses with its refresh: 30 minutes on, the card is greyed like any quiet one, since nothing takes the wait back once you answer. A thread on 0.3.8 to 0.3.12 names no thread in its document, so its own card and a refresh's both show.
+
 A thread that stopped short of done with no update for 30 minutes is greyed out. A finished or greyed-out card has a Clear button, which deletes that thread's document (the page's owner and editors can clear); after a clear, the next most recent finished thread takes its place. Documents nobody clears stay stored.
 
 A thread learns its project from the first message that names one, and keeps it for the session; the project's name comes from the first message that carries it. A view only chooses what the page shows: anyone who can open the page can open every project's view and the dashboard. The page is private to you unless you share it; before you share it, check that you mean every project on it to be seen.
