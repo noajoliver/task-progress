@@ -21,7 +21,7 @@ Buttons at the bottom hide finished rows (`h`) or clear the tree (`c`, pressed t
 - If tasks name each other as parent in a loop, the loop is cut at its oldest task, which then shows at the top level.
 - Progress is weighted: a leaf counts its weight when completed; a parent is as far along as its children, scaled to its own weight; a completed parent closes everything beneath it. Agents are transparent: as far as their tasks are.
 
-Where the session has a task list, a short system-prompt section asks Claude to plan multi-step work with the task list, to set `metadata.parent` when it breaks a task down, and to mark a task in progress before spawning subagents for it. Turn it off with the `nudge` option.
+Where the session has a task list, a short system-prompt section asks Claude to keep one for any work beyond a question it can answer without tools: one task per step or item, created as soon as it knows them and before starting on any; parts nested under their step with `metadata.parent`; tasks marked in progress and completed as it goes; and a task marked in progress before spawning subagents for it. Turn it off with the `nudge` option.
 
 ## In a project thread
 
