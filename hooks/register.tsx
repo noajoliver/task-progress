@@ -757,7 +757,7 @@ const pickPageServer = (names: Iterable<string>): string | undefined =>
   [...names].flatMap(n => /^mcp__((?:claude[_-]ai[_-])?claude[_-]artifacts)__db_write$/i.exec(n)?.slice(1, 2) ?? [])[0]
 
 // What the page writer uses of a hook's $.
-type PageDollar = Pick<EngineInterface, 'env' | 'tool' | 'mcp' | 'session' | 'state'>
+type PageDollar = Pick<EngineInterface, 'env' | 'tool' | 'mcp' | 'session' | 'state' | 'fs'>
 
 // What a wait's change uses of a hook's $.
 type WaitDollar = PageDollar & Pick<EngineInterface, 'clock'>
@@ -978,11 +978,163 @@ const pageFor = (setting: string, project: string | undefined): string => {
   return named.find(at => at !== null && at[1] === project)?.[2] ?? ''
 }
 
+// ---- a project's own logo and color ------------------------------------------
+
+// What a thread finds of its project's look in the repo it works in: a small
+// logo as a data URL, a brand color as #rrggbb, and the repo folder they came
+// from. The page shows them over the picker's choice.
+export type Brand = { logo?: string; color?: string; from: string }
+
+// Where a repo usually keeps its logo or favicon, most specific first. Only
+// SVG and PNG: the page shows them in an <img>, where an SVG runs no script.
+export const LOGO_PATHS = [
+  'logo.svg', 'logo.png',
+  'assets/logo.svg', 'assets/logo.png', 'images/logo.svg', 'images/logo.png',
+  'public/logo.svg', 'public/logo.png', 'static/logo.svg', 'static/logo.png',
+  'src/assets/logo.svg', 'src/assets/logo.png', 'docs/logo.svg', 'docs/logo.png',
+  '.github/logo.svg', '.github/logo.png',
+  'src/app/icon.svg', 'src/app/icon.png', 'app/icon.svg', 'app/icon.png',
+  'public/favicon.svg', 'public/favicon.png', 'static/favicon.svg', 'static/favicon.png',
+  'favicon.svg', 'favicon.png', 'public/apple-touch-icon.png', 'public/icon.svg', 'public/icon.png',
+]
+// A logo larger than this is left out: it rides in one page document.
+export const LOGO_MAX = 24 * 1024
+// Where a web app names its theme color.
+const MANIFEST_PATHS = [
+  'public/manifest.json', 'public/site.webmanifest', 'public/manifest.webmanifest',
+  'static/manifest.json', 'static/site.webmanifest', 'manifest.json', 'site.webmanifest',
+]
+// Stylesheets that commonly hold a brand color variable.
+const STYLE_PATHS = [
+  'src/app/globals.css', 'app/globals.css', 'src/styles/globals.css', 'styles/globals.css',
+  'src/index.css', 'src/styles.css', 'src/App.css', 'src/styles/tokens.css', 'styles/tokens.css',
+  'src/theme.css', 'src/app.css', 'public/styles.css', 'style.css', 'styles.css',
+]
+const STYLE_MAX = 256 * 1024
+
+// A color as #rrggbb, from #rgb or #rrggbb; anything else is no color.
+export const hexColor = (raw: unknown): string | undefined => {
+  if (typeof raw !== 'string') return undefined
+  const m = /^\s*#([0-9a-f]{3}|[0-9a-f]{6})\s*$/i.exec(raw)
+  if (m === null) return undefined
+  const h = m[1]!.toLowerCase()
+  return '#' + (h.length === 3 ? [...h].map(c => c + c).join('') : h)
+}
+
+// The brand color a stylesheet names: --brand, then --primary, then --accent
+// (with or without -color), each as a hex value.
+export const styleColor = (css: string): string | undefined => {
+  for (const name of ['brand', 'primary', 'accent']) {
+    const m = new RegExp(`--(?:color-)?${name}(?:-color)?\\s*:\\s*(#[0-9a-fA-F]{3,6})\\b\\s*[;}]`).exec(css)
+    const c = hexColor(m?.[1])
+    if (c !== undefined) return c
+  }
+  return undefined
+}
+
+// What finding a brand reads of the file system.
+type BrandDollar = Pick<EngineInterface, 'fs'>
+
+async function isFile($: BrandDollar, path: string, max: number): Promise<boolean> {
+  const st = await $.fs.stat(path).catch(() => undefined)
+  return st !== undefined && st.kind === 'file' && st.size > 0 && st.size <= max
+}
+
+const PNG_SIGNATURE = 'iVBORw0KGgo'
+
+// A logo file as a data URL, or nothing where it isn't what its name says.
+async function logoOf($: BrandDollar, path: string): Promise<string | undefined> {
+  if (!(await isFile($, path, LOGO_MAX))) return undefined
+  const { base64 } = await $.fs.read(path, { as: 'bytes' })
+  if (path.endsWith('.png'))
+    return base64.startsWith(PNG_SIGNATURE) ? `data:image/png;base64,${base64}` : undefined
+  const text = await $.fs.read(path)
+  return /<svg[\s>]/i.test(text) ? `data:image/svg+xml;base64,${base64}` : undefined
+}
+
+// A path in a folder, with no ./ before one in the thread's own.
+const joinPath = (root: string, path: string): string => (root === '.' ? path : `${root}/${path}`)
+
+// The stylesheets of an app folder: the usual ones, then any other directly in
+// src/ or src/styles/, by name.
+async function stylesOf($: BrandDollar, root: string): Promise<string[]> {
+  const more: string[] = []
+  for (const dir of ['src', 'src/styles']) {
+    const entries = await $.fs.list(joinPath(root, dir)).catch(() => [])
+    more.push(...entries.filter(e => e.kind === 'file' && e.name.endsWith('.css')).map(e => `${dir}/${e.name}`).sort())
+  }
+  return [...new Set([...STYLE_PATHS, ...more])].slice(0, 40)
+}
+
+// An app's brand color: a stylesheet's --brand, --primary or --accent (the
+// first one set, the app's default theme), else its manifest's theme_color,
+// which is often the toolbar's ground rather than the brand.
+async function colorIn($: BrandDollar, root: string): Promise<string | undefined> {
+  for (const p of await stylesOf($, root)) {
+    const path = joinPath(root, p)
+    if (!(await isFile($, path, STYLE_MAX))) continue
+    const c = styleColor(await $.fs.read(path))
+    if (c !== undefined) return c
+  }
+  for (const p of MANIFEST_PATHS) {
+    const path = joinPath(root, p)
+    if (!(await isFile($, path, STYLE_MAX))) continue
+    try {
+      const c = hexColor((JSON.parse(await $.fs.read(path)) as { theme_color?: unknown }).theme_color)
+      if (c !== undefined) return c
+    } catch {
+      // Not JSON: no color here.
+    }
+  }
+  return undefined
+}
+
+// Where a repo keeps a web app of its own, besides its top folder.
+const APP_DIRS = ['web', 'frontend', 'client', 'site', 'www', 'ui', 'app']
+
+// The repos a thread works in: its folder, then each folder in it that is a
+// git repo (a cloud thread clones its repos side by side), by name.
+async function reposOf($: BrandDollar): Promise<string[]> {
+  const entries = await $.fs.list('.').catch(() => [])
+  const dirs = entries
+    .filter(e => e.kind === 'dir' && !e.name.startsWith('.'))
+    .map(e => e.name)
+    .sort()
+    .slice(0, 40)
+  const repos: string[] = []
+  for (const d of dirs) if (await $.fs.exists(`${d}/.git`).catch(() => false)) repos.push(d)
+  return ['.', ...repos]
+}
+
+// The first repo that has a logo or a color gives both: from its top folder,
+// else from the first of its app folders that has one. Each from one folder.
+export async function findBrand($: BrandDollar): Promise<Brand | undefined> {
+  for (const repo of await reposOf($)) {
+    for (const root of [repo, ...APP_DIRS.map(d => joinPath(repo, d))]) {
+      if (root !== repo && !(await $.fs.exists(root).catch(() => false))) continue
+      let logo: string | undefined
+      for (const p of LOGO_PATHS) {
+        logo = await logoOf($, joinPath(root, p)).catch(() => undefined)
+        if (logo !== undefined) break
+      }
+      const color = await colorIn($, root).catch(() => undefined)
+      if (logo !== undefined || color !== undefined)
+        return { ...(logo === undefined ? {} : { logo }), ...(color === undefined ? {} : { color }), from: root }
+    }
+  }
+  return undefined
+}
+
+// A project's brand document on the page: one per project, the last thread's find.
+const brandDocPath = (project: string): string => `brands/${project}`
+
 // One write to a session's document: the whole document at a checklist
 // update, or the fields that changed (a wait begun or ended) between them.
 // A change is an update, which the artifacts server refuses where the document
 // is gone (cleared from the page): a wait never brings a cleared card back.
-type PageChange = { op: 'set'; data: PageDoc } | { op: 'update'; data: Record<string, unknown> }
+type PageChange =
+  | { op: 'set'; data: PageDoc | (Brand & { updatedAt: string }) }
+  | { op: 'update'; data: Record<string, unknown> }
 
 // Writes one update to the live page; answers how it went, in a few words.
 async function writePage(
@@ -991,6 +1143,7 @@ async function writePage(
   option: string,
   project: string | undefined,
   cache: PageCache,
+  docPath?: string,
 ): Promise<string> {
   // An environment the host won't read counts as unset.
   const setting = option !== '' ? option : ((await $.env.get('TASK_PROGRESS_PAGE').catch(() => undefined)) ?? '')
@@ -1017,7 +1170,7 @@ async function writePage(
   }
   const page = cache.page
   const { slug } = page
-  const path = pageDocPath(await $.session.id())
+  const path = docPath ?? pageDocPath(await $.session.id())
   const write = (ifVersion: number | undefined) =>
     $.mcp.call(server, 'db_write', {
       slug,
@@ -1255,6 +1408,8 @@ export const register: Register = (on, options) => {
   // The live page's writes, in order; its id once looked up; whether it is public.
   let pageWork: Promise<string> = Promise.resolve('off')
   const pageCache: PageCache = {}
+  // The sessions whose repo's logo and color have gone to the page: once each run.
+  const brandQueued = new Set<string>()
   // How the last page write went, as said on a call result.
   let reportedOutcome = ''
 
@@ -1477,6 +1632,22 @@ export const register: Register = (on, options) => {
       const work = queuePage(async () =>
         writePage($, { op: 'set', data: await withWait($, session, doc) }, livePageOption, project?.id, pageCache),
       )
+      // The project's logo and color, found once a session, go behind it.
+      if (session !== undefined && project !== undefined && !brandQueued.has(session)) {
+        brandQueued.add(session)
+        void queuePage(async () => {
+          const brand = await findBrand($)
+          if (brand === undefined) return 'no brand'
+          return writePage(
+            $,
+            { op: 'set', data: { ...brand, updatedAt: new Date(now).toISOString() } },
+            livePageOption,
+            project.id,
+            pageCache,
+            brandDocPath(project.id),
+          )
+        })
+      }
       const waited = $.clock.sleep(PAGE_WAIT).then(
         () => `failed: no answer from the artifacts server within ${PAGE_WAIT / 1000} s`,
         () => new Promise<string>(() => {}),

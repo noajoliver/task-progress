@@ -30,7 +30,7 @@ h3{font:600 13px Archivo;letter-spacing:.08em;text-transform:uppercase;color:var
 .tag{display:inline-block;font:600 13px Archivo;color:var(--grey);margin-bottom:4px}
 .top{display:flex;flex-wrap:wrap;gap:8px 24px;align-items:baseline;justify-content:space-between;margin-bottom:28px}
 .top a{color:var(--ink);font-weight:600}
-.pi{display:inline-grid;place-items:center;width:1.15em;height:1.15em;border-radius:24%;background:var(--pc);color:#fff;vertical-align:-.16em;margin-inline-end:.35em}.pi svg{width:66%;height:66%}
+.pi{display:inline-grid;place-items:center;width:1.15em;height:1.15em;border-radius:24%;background:var(--pc);color:#fff;vertical-align:-.16em;margin-inline-end:.35em}.pi svg{width:66%;height:66%}.pi.pl{background:none}.pi img{width:100%;height:100%;object-fit:contain;border-radius:inherit}
 .links{display:flex;gap:8px 20px;align-items:baseline;flex-wrap:wrap}
 .style{font:600 14px Archivo,system-ui,sans-serif;color:var(--ink);background:none;border:0;padding:0;text-decoration:underline;cursor:pointer}
 .pick{border:1px solid var(--line);padding:16px;margin:-12px 0 32px}
@@ -210,8 +210,17 @@ const restyle=()=>{styles=new Map(saved);for(const[k,p]of pending)styles.set(k,{
 const styleOf=key=>{const s=key&&styles.get(key)||{};return{icon:Object.hasOwn(ICONS,s.icon)?s.icon:'',color:Object.hasOwn(COLORS,s.color)?s.color:'',name:typeof s.name==='string'?s.name.trim().slice(0,80):''}};
 const svg=name=>`<svg viewBox="0 0 256 256" fill="currentColor" aria-hidden="true"><path d="${ICONS[name]}"/></svg>`;
 // A project with no icon set shows the Projects icon in its color; one with neither shows nothing.
-const badge=key=>{const s=styleOf(key);return s.icon||s.color?`<span class="pi" style="--pc:${s.color?COLORS[s.color]:'var(--grey)'}">${svg(s.icon||'Projects')}</span>`:''};
-const accent=key=>{const c=styleOf(key).color;return c?` style="--accent:${COLORS[c]}"`:''};
+// A project's own logo and color, as a thread found them in its repo: one
+// document per project in the brands collection. They win over the picks.
+// Only a PNG or SVG data URL (shown in an <img>, where an SVG runs no script)
+// and a #rrggbb color are used.
+let brands=new Map();
+const LOGO=/^data:image\/(?:png|svg\+xml);base64,[A-Za-z0-9+/]+={0,2}$/;
+const brandOf=key=>{const b=key&&brands.get(key)||{};return{logo:typeof b.logo==='string'&&b.logo.length<=40000&&LOGO.test(b.logo)?b.logo:'',color:typeof b.color==='string'&&/^#[0-9a-f]{6}$/.test(b.color)?b.color:'',from:typeof b.from==='string'?b.from.slice(0,120):''}};
+// The color a project's bars are drawn in: its repo's, else its pick's.
+const colorOf=key=>brandOf(key).color||(styleOf(key).color?COLORS[styleOf(key).color]:'');
+const badge=key=>{const b=brandOf(key);if(b.logo)return `<span class="pi pl"><img src="${b.logo}" alt=""></span>`;const s=styleOf(key),c=colorOf(key);return s.icon||c?`<span class="pi" style="--pc:${c||'var(--grey)'}">${svg(s.icon||'Projects')}</span>`:''};
+const accent=key=>{const c=colorOf(key);return c?` style="--accent:${c}"`:''};
 // What a waiting thread asks, above its bar.
 const waitBox=d=>isWaiting(d)?`<div class="wait" role="status"><b>${esc(waitLabel(d))}</b>${d.waiting.since?` <span class="when">· since ${esc(time(d.waiting.since))}</span>`:''}${d.waiting.text?`<p>${esc(d.waiting.text)}</p>`:''}${openLink(d)?`<p>${openLink(d)}</p>`:''}</div>`:'';
 const card=(d,id,tag)=>{
@@ -257,7 +266,8 @@ const wanted=()=>location.hash.slice(1);
   // Whether the store has answered for project styles, so picks may start.
   let picking='',pickNote='',ready=false;
   const picker=key=>{const s=styleOf(key);
-    return `<div class="pick"><form class="nm"><label for="pname">Name</label><input id="pname" maxlength="80" value="${esc(s.name)}" placeholder="As the Projects app names it" autocomplete="off"><button type="submit">Save name</button></form><p>Color</p><div class="sw">${Object.keys(COLORS).map(c=>`<button data-color="${c}" style="--pc:${COLORS[c]}" aria-label="${c}" title="${c}" aria-pressed="${s.color===c}"></button>`).join('')}</div><p>Icon</p><div class="ic">${Object.keys(ICONS).map(n=>`<button data-icon="${n}" aria-label="${n}" title="${n}" aria-pressed="${(s.icon||'')===n}">${svg(n)}</button>`).join('')}</div>${pickNote?`<p class="err" role="status">${esc(pickNote)}</p>`:''}</div>`};
+    const b=brandOf(key),from=b.logo||b.color?`<p>Using the ${b.logo&&b.color?'logo and color':b.logo?'logo':'color'} found in the project's repo${b.from&&b.from!=='.'?` (${esc(b.from)})`:''}; ${b.logo&&b.color?'the icon and color below show only where it has none':b.logo?'the icon below shows only where it has none':'the color below shows only where it has none'}.</p>`:'';
+    return `<div class="pick">${from}<form class="nm"><label for="pname">Name</label><input id="pname" maxlength="80" value="${esc(s.name)}" placeholder="As the Projects app names it" autocomplete="off"><button type="submit">Save name</button></form><p>Color</p><div class="sw">${Object.keys(COLORS).map(c=>`<button data-color="${c}" style="--pc:${COLORS[c]}" aria-label="${c}" title="${c}" aria-pressed="${s.color===c}"></button>`).join('')}</div><p>Icon</p><div class="ic">${Object.keys(ICONS).map(n=>`<button data-icon="${n}" aria-label="${n}" title="${n}" aria-pressed="${(s.icon||'')===n}">${svg(n)}</button>`).join('')}</div>${pickNote?`<p class="err" role="status">${esc(pickNote)}</p>`:''}</div>`};
   // Draw a view, tinted in its project's color, keeping the focus on the
   // button that had it, as a live update redraws the whole view.
   const paint=(html,key)=>{
@@ -267,7 +277,7 @@ const wanted=()=>location.hash.slice(1);
     const typing=$('pname'),tv=typing&&typing.value,tf=typing&&typing===a,ts=tf&&[a.selectionStart,a.selectionEnd];
     const el=$('threads');el.innerHTML=html;
     const nt=$('pname');if(nt&&typing){nt.value=tv;if(tf){nt.focus();nt.setSelectionRange(ts[0],ts[1]);}}
-    const c=styleOf(key).color;if(c)el.style.setProperty('--accent',COLORS[c]);else el.style.removeProperty('--accent');
+    const c=colorOf(key);if(c)el.style.setProperty('--accent',c);else el.style.removeProperty('--accent');
     if(f){const b=[...el.querySelectorAll(`[${f}]`)].find(b=>b.getAttribute(f)===fv);if(b)b.focus();}
   };
   // One project: every thread still going (the newest 12), then the one that finished last.
@@ -416,6 +426,8 @@ const wanted=()=>location.hash.slice(1);
     docs=oneEach(all);
     draw();
   },()=>{clearTimeout(t);$('empty').textContent='Could not read progress.'});
+  // Each project's own logo and color, from its repo.
+  db.collection('brands').onSnapshot(snap=>{brands=new Map(snap.docs.map(x=>[x.id,x.data()||{}]));draw()},()=>{});
   // Each project's icon and color; the page draws without them until they arrive.
   db.collection('projects').onSnapshot(snap=>{
     saved=new Map(snap.docs.map(x=>[x.id,x.data()||{}]));restyle();
