@@ -49,6 +49,10 @@ const projectOf = atom(
 // page can link to it.
 const threadOf = atom({ plugin: 'task-progress', key: 'thread' } as const, {} as Record<string, string>)
 
+// The sessions that have queued their document for the page, at their first
+// checklist update: their waits are written as they change.
+const pageSent = atom({ plugin: 'task-progress', key: 'pageSent' } as const, {} as Record<string, boolean>)
+
 // What each session waits on its person for, kept across a reload.
 const waitingOf = atom(
   { plugin: 'task-progress', key: 'waiting' } as const,
@@ -760,8 +764,8 @@ type WaitDollar = PageDollar & Pick<EngineInterface, 'clock'>
 
 // A wait begun or ended: kept for the session. Answers the page write it
 // calls for, a change of the waiting field alone, where the wait shown changed
-// and this session has a document on the page already (one that has sent its
-// checklist); the next checklist update carries it otherwise.
+// and this session has sent its document to the page (at its first checklist
+// update; the write queues behind that one); until then, that update carries it.
 async function changeWait(
   $: WaitDollar,
   change: (w: WaitState) => WaitState,
@@ -782,11 +786,11 @@ async function changeWait(
     return kept.asked === undefined && kept.held === undefined ? rest : { ...rest, [session]: kept }
   })
   if (sameWait(before, after)) return undefined
-  if ((await read($, pageVersion))[pageDocPath(session)] === undefined) return undefined
+  if ((await read($, pageSent))[session] !== true) return undefined
   const project = (await read($, projectOf))[session]?.id
   const updatedAt = new Date(await $.clock.now()).toISOString()
   return {
-    change: { op: 'merge', data: { waiting: after ?? { __delete__: true }, updatedAt } },
+    change: { op: 'update', data: { waiting: after ?? { __delete__: true }, updatedAt } },
     ...(project === undefined ? {} : { project }),
   }
 }
@@ -881,8 +885,15 @@ const questionIn = (text: string): string | undefined => {
   return asked === undefined ? undefined : waitText(asked)
 }
 
-// The tools a thread asks with or takes an ask back with, by their name's end,
-// whatever the thread server's prefix.
+// The tools a thread asks with or takes an ask back with, by their name's end.
+// Only the thread server's count: the one with the checklist tool beside them,
+// so a message to another service (a chat connector's post_message) is no ask.
+const ASK_TOOL = /^(mcp__.+__)(?:request_decision|close_decision|post_message)$/
+const askServer = (tool: string): string | undefined => ASK_TOOL.exec(tool)?.[1]
+const isThreadServer = (prefix: string, names: Iterable<string>): boolean =>
+  `${prefix}update_progress_checklist` === KNOWN_CHECKLIST_TOOL ||
+  [...names].includes(`${prefix}update_progress_checklist`)
+
 const askOf = (call: Record<string, unknown>): { kind: WaitKind; text?: string } | 'closed' | undefined => {
   const tool = typeof call.tool === 'string' ? call.tool : ''
   if (tool.endsWith('__request_decision'))
@@ -895,12 +906,16 @@ const askOf = (call: Record<string, unknown>): { kind: WaitKind; text?: string }
   return undefined
 }
 
-// Whether a prompt is the person's own word: anything typed at the prompt, or
-// a wake carrying a message the person wrote (theirs, a decision they picked,
-// or theirs passed on by the coordinator). A wake that only reports something
-// (a device linked, another thread's activity) leaves a wait as it was.
-const fromPerson = (text: string): boolean => {
-  if (!/<wake[\s>]/.test(text)) return true
+// Whether a prompt is the person's own word: a wake carrying a message the
+// person wrote (theirs, a decision they picked, or theirs passed on by the
+// coordinator), or, without a wake, one the engine stamps as theirs (typed at
+// the prompt, sent through Remote Control, or an SDK host's turn). A wake that
+// only reports something (a device linked, another thread's activity), a
+// background task's notification, a schedule or another session leaves a wait
+// as it was.
+const PERSON_ORIGINS = new Set(['composer', 'bridge', 'sdk'])
+const fromPerson = (text: string, origin: string): boolean => {
+  if (!/<wake[\s>]/.test(text)) return PERSON_ORIGINS.has(origin)
   return (
     /<message\b[^>]*\bfrom="human"/.test(text) ||
     /<cited\b[^>]*\bauthor="user"/.test(text) ||
@@ -908,18 +923,14 @@ const fromPerson = (text: string): boolean => {
   )
 }
 
-// What the engine holds the session for, as the page names it: a permission
-// or sandbox prompt is a permission; a dialog or another prompt, a question.
-const heldBy = (waitingFor: string | undefined): WaitKind =>
-  waitingFor === 'permission prompt' || waitingFor === 'sandbox request' ? 'permission' : 'question'
-
-const HELD_TEXT: Record<string, string> = {
-  'permission prompt': 'A permission prompt is open',
-  'sandbox request': 'A sandbox request is open',
-  'dialog open': 'A dialog is open',
-  'input needed': 'Input is needed',
-  'goal proposal': 'A goal proposal is open',
-  'worker request': 'A worker request is open',
+// What the engine holds the session for, as the page shows it: a permission
+// or sandbox prompt, or a dialog (a question asked at the terminal). Others
+// are left out: a headless session names "input needed" where it may only be
+// waiting for its next message, which is no ask.
+const HELD: Record<string, { kind: WaitKind; text: string }> = {
+  'permission prompt': { kind: 'permission', text: 'A permission prompt is open' },
+  'sandbox request': { kind: 'permission', text: 'A sandbox request is open' },
+  'dialog open': { kind: 'question', text: 'A dialog is open' },
 }
 
 // The wait the page shows: the engine's hold first, as nothing moves until
@@ -942,7 +953,9 @@ const pageFor = (setting: string, project: string | undefined): string => {
 
 // One write to a session's document: the whole document at a checklist
 // update, or the fields that changed (a wait begun or ended) between them.
-type PageChange = { op: 'set'; data: PageDoc } | { op: 'merge'; data: Record<string, unknown> }
+// A change is an update, which the artifacts server refuses where the document
+// is gone (cleared from the page): a wait never brings a cleared card back.
+type PageChange = { op: 'set'; data: PageDoc } | { op: 'update'; data: Record<string, unknown> }
 
 // Writes one update to the live page; answers how it went, in a few words.
 async function writePage(
@@ -1240,7 +1253,7 @@ export const register: Register = (on, options) => {
       const session = await $.session.id()
       await update($, threadOf, v => (v[session] === undefined ? { ...v, [session]: thread } : v))
     }
-    if (fromPerson(e.text)) {
+    if (fromPerson(e.text, e.origin.kind)) {
       try {
         const wrote = await changeWait($, w => ({ held: w.held }))
         if (wrote !== undefined)
@@ -1258,10 +1271,9 @@ export const register: Register = (on, options) => {
     try {
       const at = new Date(await $.clock.now()).toISOString()
       const wrote = await changeWait($, w => {
-        if (e.status !== 'waiting') return { asked: w.asked }
-        const kind = heldBy(e.waitingFor)
-        const text = HELD_TEXT[e.waitingFor ?? '']
-        const held: Waiting = { kind, ...(text === undefined ? {} : { text }), since: at }
+        const by = e.status === 'waiting' ? HELD[e.waitingFor ?? ''] : undefined
+        if (by === undefined) return { asked: w.asked }
+        const held: Waiting = { ...by, since: at }
         return sameWait(w.held, held) ? w : { ...w, held }
       })
       if (wrote !== undefined)
@@ -1358,7 +1370,12 @@ export const register: Register = (on, options) => {
     const call = e as Record<string, unknown>
     // A decision card, or a reply that asks a question, is a wait from the
     // moment it went out; taking a decision card back ends it.
-    const ask = loop === MAIN ? askOf(call) : undefined
+    const prefix = loop === MAIN ? askServer(String(call.tool)) : undefined
+    const ask =
+      prefix !== undefined &&
+      isThreadServer(prefix, prefix === 'mcp__hearthbot__' ? [] : (await $.tool.list().catch(() => [])).map(t => t.name))
+        ? askOf(call)
+        : undefined
     if (ask !== undefined) {
       const ran = await next(e)
       if (ran.deny !== undefined || ran.isError === true) return ran
@@ -1426,6 +1443,8 @@ export const register: Register = (on, options) => {
       const thread = mine(await read($, threadOf).catch(() => undefined))
       const waiting = shownWait(mine(await read($, waitingOf).catch(() => undefined)))
       const doc = pageDoc(applied.m, list, applied.ids, now, project, { thread, waiting })
+      if (session !== undefined)
+        await update($, pageSent, v => (v[session] === true ? v : { ...v, [session]: true })).catch(() => undefined)
       const work = queuePage(() => writePage($, { op: 'set', data: doc }, livePageOption, project?.id, pageCache))
       const waited = $.clock.sleep(PAGE_WAIT).then(
         () => `failed: no answer from the artifacts server within ${PAGE_WAIT / 1000} s`,

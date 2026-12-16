@@ -906,11 +906,15 @@ const artifacts = (
       return text(stored === undefined ? '{"exists":false}' : `{"exists":true,"version":${stored}}`)
     if (e.args.shared_live !== opts.shared)
       return text(opts.shared === undefined ? 'Refused: shared_live given for a private page' : `Refused: set shared_live to '${opts.shared}'`, true)
-    const op = (e.args.ops as { ifVersion?: number }[])[0]!
+    const op = (e.args.ops as { op?: string; ifVersion?: number }[])[0]!
+    // An update needs the document there: a cleared one is not made again.
+    if (op.op === 'update' && stored === undefined) return text('Refused: no such document', true)
     if (op.ifVersion !== stored) return text('Refused: the document has changed', true)
     stored = (stored ?? 0) + 1
     return text(`{"results":[{"version":${stored}}]}`)
   })
+  // The page's Clear: the document is deleted.
+  return { clear: () => void (stored = undefined) }
 }
 
 const writes = (calls: McpCall[]) =>
@@ -1190,7 +1194,7 @@ const citedWake = `<coordinator-relay><relay from="coordinator"><cited id="cmsg_
 const statusWake = `<wake reason="thread-computer-status"><project id="chan_A1" type="project"><thread ts="cmsg_T1"></thread></project><system-note>status=linked</system-note></wake>`
 
 const waits = (calls: McpCall[]) =>
-  writes(calls).map(w => (w.op === 'merge' ? (w.data as { waiting?: unknown }).waiting : (w.data as { waiting?: unknown }).waiting ?? 'none'))
+  writes(calls).map(w => (w.op === 'update' ? (w.data as { waiting?: unknown }).waiting : (w.data as { waiting?: unknown }).waiting ?? 'none'))
 
 test('a decision card is a wait until the person answers, and the page shows it', { options: { livePage: PAGE_ID } }, async ($, on) => {
   const calls: McpCall[] = []
@@ -1209,7 +1213,7 @@ test('a decision card is a wait until the person answers, and the page shows it'
   await $.prompt.submit({ text: personWake, wait: true, origin: { kind: 'projects-relay' } })
   await settle()
   const w = writes(calls)
-  expect(w.map(x => x.op)).toEqual(['set', 'merge', 'set', 'merge'])
+  expect(w.map(x => x.op)).toEqual(['set', 'update', 'set', 'update'])
   expect(w[0]!.data).not.toHaveProperty('waiting')
   expect(w[0]!.data).toMatchObject({ thread: 'cmsg_T1' })
   expect(w[1]!.data).toMatchObject({ waiting: { kind: 'decision', text: 'Which layout should it use?' } })
@@ -1303,4 +1307,66 @@ test('with no live page set, a wait writes nothing', async ($, on) => {
   await $.tool.call({ tool: DECIDE, question: 'Start?', options: [], recommended: 0 } as never)
   await settle()
   expect(calls).toEqual([])
+})
+
+test('a wait never brings back a document cleared from the page', { options: { livePage: PAGE_ID } }, async ($, on) => {
+  const calls: McpCall[] = []
+  engine(on)
+  const page = artifacts(on, calls)
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await $.tool.call(card('Job\n\n✱ One'))
+  await settle()
+  page.clear()
+  await $.tool.call({ tool: DECIDE, question: 'Start?', options: [], recommended: 0 } as never)
+  await settle()
+  // The update is refused, read again and refused again: nothing is made.
+  expect(calls.map(c => c.tool)).toEqual(['db_write', 'db_write', 'db_get', 'db_write'])
+  expect(writes(calls).slice(1).every(w => w.op === 'update')).toBe(true)
+  // The next checklist update writes the whole card again, with the wait.
+  await $.tool.call(card('Job\n\n✓ One'))
+  await settle()
+  expect(writes(calls).at(-1)).toMatchObject({ op: 'set', data: { waiting: { kind: 'decision' } } })
+})
+
+test('a background notification, a schedule or another session never ends a wait; a typed prompt does', { options: { livePage: PAGE_ID } }, async ($, on) => {
+  const calls: McpCall[] = []
+  engine(on)
+  artifacts(on, calls)
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await $.tool.call(card('Job\n\n✱ One'))
+  await $.tool.call({ tool: POST, text: 'Should I also update the README?' } as never)
+  for (const kind of ['task-notification', 'scheduled-trigger', 'peer', 'peer-send-message'] as const)
+    await $.prompt.submit({ text: 'Agent "x" finished.', wait: true, origin: { kind } })
+  await settle()
+  expect(waits(calls)).toEqual(['none', { kind: 'question', text: 'Should I also update the README?', since: expect.any(String) }])
+  await $.prompt.submit({ text: 'yes please', wait: true, origin: { kind: 'composer' } })
+  await settle()
+  expect(waits(calls).at(-1)).toEqual({ __delete__: true })
+})
+
+test("another server's post_message is no ask; one beside its own checklist tool is", { options: { livePage: PAGE_ID } }, async ($, on) => {
+  const calls: McpCall[] = []
+  engine(on)
+  artifacts(on, calls, { tools: [DB_WRITE, 'mcp__slack__post_message', 'mcp__threads__update_progress_checklist', 'mcp__threads__post_message'] })
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await $.tool.call(card('Job\n\n✱ One'))
+  await $.tool.call({ tool: 'mcp__slack__post_message', text: 'Can someone review PR 12?' } as never)
+  await settle()
+  expect(waits(calls)).toEqual(['none'])
+  await $.tool.call({ tool: 'mcp__threads__post_message', text: 'Can I merge it?' } as never)
+  await settle()
+  expect(waits(calls)[1]).toMatchObject({ kind: 'question', text: 'Can I merge it?' })
+})
+
+test('a session waiting only for its next input is no wait', { options: { livePage: PAGE_ID } }, async ($, on) => {
+  const calls: McpCall[] = []
+  engine(on)
+  artifacts(on, calls)
+  on('session.state', (_, e) => ({ status: e.status }))
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await $.tool.call(card('Job\n\n✱ One'))
+  await $.session.state({ status: 'waiting', waitingFor: 'input needed' })
+  await $.session.state({ status: 'idle' })
+  await settle()
+  expect(waits(calls)).toEqual(['none'])
 })

@@ -80,6 +80,7 @@ declare module 'claude-code' {
       project: Record<string, { id: string; name?: string }>
       thread: Record<string, string>
       waiting: Record<string, WaitState>
+      pageSent: Record<string, boolean>
     }
   }
 }
