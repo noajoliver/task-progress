@@ -163,9 +163,10 @@ Temperature:'M212,56a28,28,0,1,0,28,28A28,28,0,0,0,212,56Zm0,40a12,12,0,1,1,12-1
 Eraser:'M225,80.4,183.6,39a24,24,0,0,0-33.94,0L31,157.66a24,24,0,0,0,0,33.94l30.06,30.06A8,8,0,0,0,66.74,224H216a8,8,0,0,0,0-16h-84.7L225,114.34A24,24,0,0,0,225,80.4ZM108.68,208H70.05L42.33,180.28a8,8,0,0,1,0-11.31L96,115.31,148.69,168Zm105-105L160,156.69,107.31,104,161,50.34a8,8,0,0,1,11.32,0l41.38,41.38a8,8,0,0,1,0,11.31Z',
 EyeDropper:'M224,67.3a35.79,35.79,0,0,0-11.26-25.66c-14-13.28-36.72-12.78-50.62,1.13L142.8,62.2a24,24,0,0,0-33.14.77l-9,9a16,16,0,0,0,0,22.64l2,2.06-51,51a39.75,39.75,0,0,0-10.53,38l-8,18.41A13.68,13.68,0,0,0,36,219.3a15.92,15.92,0,0,0,17.71,3.35L71.23,215a39.89,39.89,0,0,0,37.06-10.75l51-51,2.06,2.06a16,16,0,0,0,22.62,0l9-9a24,24,0,0,0,.74-33.18l19.75-19.87A35.75,35.75,0,0,0,224,67.3ZM97,193a24,24,0,0,1-24,6,8,8,0,0,0-5.55.31l-18.1,7.91L57,189.41a8,8,0,0,0,.25-5.75A23.88,23.88,0,0,1,63,159l51-51,33.94,34ZM202.13,82l-25.37,25.52a8,8,0,0,0,0,11.3l4.89,4.89a8,8,0,0,1,0,11.32l-9,9L112,83.26l9-9a8,8,0,0,1,11.31,0l4.89,4.89a8,8,0,0,0,11.33,0l24.94-25.09c7.81-7.82,20.5-8.18,28.29-.81a20,20,0,0,1,.39,28.7Z'};
 const COLORS={aqua:'#0e9aa7',blue:'#2f6fe4',green:'#2b9a48',magenta:'#c9348a',orange:'#e8590c',red:'#e4002b',violet:'#7a4fe0'};
-let styles=new Map();
+// What the page shows, and what the database last gave (to undo a refused pick).
+let styles=new Map(),saved=new Map();
 // Only names on these lists are used, so a stored value never reaches the markup.
-const styleOf=key=>{const s=key&&styles.get(key)||{};return{icon:ICONS[s.icon]?s.icon:'',color:COLORS[s.color]?s.color:''}};
+const styleOf=key=>{const s=key&&styles.get(key)||{};return{icon:Object.hasOwn(ICONS,s.icon)?s.icon:'',color:Object.hasOwn(COLORS,s.color)?s.color:''}};
 const svg=name=>`<svg viewBox="0 0 256 256" fill="currentColor" aria-hidden="true"><path d="${ICONS[name]}"/></svg>`;
 // A project with no icon set shows the Projects icon in its color; one with neither shows nothing.
 const badge=key=>{const s=styleOf(key);return s.icon||s.color?`<span class="pi" style="--pc:${s.color?COLORS[s.color]:'var(--grey)'}">${svg(s.icon||'Projects')}</span>`:''};
@@ -284,11 +285,10 @@ const wanted=()=>location.hash.slice(1);
       // Save the whole style: the color or icon picked, and the other as it stands.
       const key=picking,was=styleOf(key);
       const next={icon:p.dataset.icon||was.icon,color:p.dataset.color||was.color};
-      const before=styles.get(key);
       styles.set(key,next);pickNote='';draw();
       try{await db.doc('projects/'+key).set(next);}
       catch(e){
-        if(before)styles.set(key,before);else styles.delete(key);
+        if(saved.has(key))styles.set(key,saved.get(key));else styles.delete(key);
         pickNote=e&&e.code==='invalid_argument'?'Only the owner or an editor can set this project\'s icon and color.':'Could not save the icon and color.';
         draw();
       }
@@ -308,7 +308,7 @@ const wanted=()=>location.hash.slice(1);
   },()=>{clearTimeout(t);$('empty').textContent='Could not read progress.'});
   // Each project's icon and color; the page draws without them until they arrive.
   db.collection('projects').onSnapshot(snap=>{
-    styles=new Map(snap.docs.map(x=>[x.id,x.data()||{}]));
+    saved=new Map(snap.docs.map(x=>[x.id,x.data()||{}]));styles=new Map(saved);
     draw();
   },()=>{});
 })();
