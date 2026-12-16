@@ -4,14 +4,15 @@
 <meta name="claude:search" content="A live progress board for threads across projects: a dashboard of every project with a bar per thread, and a view per project. It shows each step with its state, nested sub-steps and the subagents working on them, with a bar for overall progress, and updates by itself as the work moves. Like a build status page or a departures board.">
 <link rel="preconnect" href="https://fonts.googleapis.com"><link href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@112,800&family=Archivo:wght@400;600&display=swap" rel="stylesheet">
 <style>
-:root{color-scheme:light dark;--bg:light-dark(#fff,#0e0e0e);--ink:light-dark(#111,#f2f2f2);--grey:light-dark(#8a8a8a,#8f8f8f);--line:light-dark(#e3e3e3,#2a2a2a);--red:#e4002b;--tile:light-dark(#f4f3f0,#1a1a1a);--warn:light-dark(#8a5a00,#ffc94d)}
+:root{color-scheme:light dark;--bg:light-dark(#fff,#0e0e0e);--ink:light-dark(#111,#f2f2f2);--grey:light-dark(#6b6b6b,#8f8f8f);--line:light-dark(#e3e3e3,#2a2a2a);--red:#e4002b;--tile:light-dark(#f4f3f0,#1a1a1a);--warn:light-dark(#8a5a00,#ffc94d)}
 :root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
 *{box-sizing:border-box;min-width:0}
 body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 Archivo,system-ui,sans-serif;overflow-x:clip}
 main{max-width:1240px;margin:0 auto;padding:24px 16px 48px;border-top:10px solid var(--ink)}
 header{display:grid;grid-template-columns:minmax(0,auto) minmax(0,1fr);gap:4px 24px;align-items:end}
 .pct{font:800 clamp(64px,14vw,148px)/0.9 Archivo;font-stretch:112%;letter-spacing:-.02em;grid-row:span 2}
-h2{font:800 clamp(24px,4vw,40px)/1.05 Archivo;font-stretch:112%;margin:0}
+h1,h2{font:800 clamp(24px,4vw,40px)/1.05 Archivo;font-stretch:112%;margin:0;text-wrap:balance}
+.vh{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
 .meta{color:var(--grey);font-size:14px}
 .bar{height:14px;background:var(--line);margin:20px 0 28px}.fill{height:100%;width:0;background:var(--accent,var(--red));transition:width .4s}
 section{margin-bottom:56px}
@@ -23,9 +24,9 @@ li.active .m{color:var(--accent,var(--red))}li.active .t{font-weight:600}
 li.stopped .m{color:var(--red)}
 li.agent .t{font-size:14px}
 li .n{font-size:13px;color:var(--grey);white-space:nowrap}
-section.stale{opacity:.55}section.stale .fill{background:var(--grey)}
+section.stale,section.stale li .m{color:var(--grey)}section.stale .fill{background:var(--grey)}
 .clear{font:600 14px Archivo,system-ui,sans-serif;color:var(--ink);background:none;border:1px solid var(--ink);padding:6px 14px;cursor:pointer;margin-top:8px}.clear:hover{background:var(--ink);color:var(--bg)}.clear:disabled{opacity:.5;cursor:default}
-h3{font:600 13px Archivo;letter-spacing:.08em;text-transform:uppercase;color:var(--grey);margin:0 0 16px}
+h3,.lbl{font:600 13px Archivo;letter-spacing:.08em;text-transform:uppercase;color:var(--grey);margin:0 0 16px}
 #empty{color:var(--grey);padding:24px 0}
 .tag{display:inline-block;font:600 13px Archivo;color:var(--grey);margin-bottom:4px}
 .top{display:flex;flex-wrap:wrap;gap:8px 24px;align-items:baseline;justify-content:space-between;margin-bottom:28px}
@@ -46,18 +47,18 @@ h3{font:600 13px Archivo;letter-spacing:.08em;text-transform:uppercase;color:var
 .tiles{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,340px),1fr));gap:16px;align-items:start}
 .tile,.stat{--grey:light-dark(#5f5f5f,#a3a3a3)}
 .tile{background:var(--tile);border-radius:16px;padding:20px;display:flex;flex-direction:column;gap:16px;margin:0}
-.tile.quiet{opacity:.7}.tile.quiet .arc{stroke:var(--grey)}
+.tile.quiet{color:var(--grey)}.tile.quiet .arc{stroke:var(--grey)}
 .th{display:flex;align-items:center;gap:14px}.th h2{font-size:20px}.th h2 a{color:inherit;text-decoration:none}.th h2 a:hover,.th h2 a:focus-visible{text-decoration:underline}
 .ring{position:relative;width:64px;height:64px;flex:none}.ring svg{width:100%;height:100%;transform:rotate(-90deg);fill:none;stroke-width:4}.ring circle{stroke:var(--line)}.ring .arc{stroke:var(--accent,var(--ink));stroke-linecap:round;transition:stroke-dasharray .4s}.ring span{position:absolute;inset:0;display:grid;place-items:center;font-weight:800;font-size:15px}
 .tls{display:flex;flex-direction:column;gap:4px}
-a.tl{display:block;color:inherit;text-decoration:none;padding:6px 8px;margin:0 -8px;border-radius:8px}a.tl:hover,a.tl:focus-visible{background:var(--line);outline:none}
-.tt{display:flex;justify-content:space-between;gap:8px;font-size:14px;font-weight:600}.tt span:first-child{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.tc{color:var(--grey);font-weight:400;white-space:nowrap}
+a.tl{display:block;color:inherit;text-decoration:none;padding:6px 8px;margin:0 -8px;border-radius:8px}a.tl:hover{background:var(--line)}a.tl:focus-visible{outline:2px solid var(--accent,var(--ink));outline-offset:2px}
+.tt{display:flex;flex-wrap:wrap;justify-content:space-between;gap:0 8px;font-size:14px;font-weight:600}.tt>span:first-child{flex:1 1 12em;overflow-wrap:anywhere}.tc{color:var(--grey);font-weight:400;white-space:nowrap}
 .segs{display:flex;gap:3px;margin-top:6px}.segs span{flex:1;height:6px;border-radius:3px;background:var(--line)}.segs .on{background:var(--accent,var(--ink))}.segs .now{background:var(--accent,var(--ink));opacity:.35}
-.tl .bar{margin:6px 0 0;height:6px;border-radius:3px;overflow:hidden}.tl .fill{background:var(--accent,var(--ink))}.tl.stale{opacity:.6}.tl.stale .on,.tl.stale .fill{background:var(--grey)}
+.tl .bar{margin:6px 0 0;height:6px;border-radius:3px;overflow:hidden}.tl .fill{background:var(--accent,var(--ink))}.tl.stale{color:var(--grey)}.tl.stale .on,.tl.stale .fill{background:var(--grey)}
 .tq{display:block;font-size:13px;color:var(--grey);margin-top:4px}
 .tf{font-size:13px;color:var(--grey);border-top:1px solid var(--line);padding-top:10px;text-decoration:none}a.tf:hover,a.tf:focus-visible{color:var(--ink);text-decoration:underline}
 .wait{border-inline-start:6px solid var(--warn);background:var(--tile);padding:12px 16px;margin:16px 0 0;border-radius:4px}.wait b{color:var(--warn)}.wait p{margin:4px 0 0}.wait .when{color:var(--grey);font-size:14px}.wait a{color:var(--ink);font-weight:600;margin-inline-end:16px}
-.waits{background:var(--tile);border-inline-start:6px solid var(--warn);border-radius:12px;padding:16px 20px;margin-bottom:28px}.waits h3{color:var(--warn);margin-bottom:8px}.waits ul{list-style:none;margin:0;padding:0}.waits li{display:block;padding:10px 0;border-bottom:1px solid var(--line)}.waits li:last-child{border-bottom:0}.waits .wt{font-weight:600}.waits .wq{display:block;margin-top:2px}.waits .wa{display:flex;flex-wrap:wrap;gap:4px 16px;font-size:14px;margin-top:4px}.waits .wa a{color:var(--ink);font-weight:600}.waits .when{color:var(--grey)}
+.waits{background:var(--tile);border-inline-start:6px solid var(--warn);border-radius:12px;padding:16px 20px;margin-bottom:28px}.waits .lbl{color:var(--warn);margin-bottom:8px}.waits ul{list-style:none;margin:0;padding:0}.waits li{display:block;padding:10px 0;border-bottom:1px solid var(--line)}.waits li:last-child{border-bottom:0}.waits .wt{font-weight:600}.waits .wq{display:block;margin-top:2px}.waits .wa{display:flex;flex-wrap:wrap;gap:4px 16px;font-size:14px;margin-top:4px}.waits .wa a{color:var(--ink);font-weight:600}.waits .when{color:var(--grey)}
 .chip{color:var(--warn);font-weight:600}
 @media(prefers-reduced-motion:reduce){.fill,.ring .arc{transition:none}}
 </style></head><body>
@@ -70,6 +71,8 @@ a.tl{display:block;color:inherit;text-decoration:none;padding:6px 8px;margin:0 -
 const $=id=>document.getElementById(id);
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const mark={done:'✓',active:'✱',todo:'○',stopped:'✗'};
+// What each mark means, for a screen reader, which would read the glyph's own name.
+const stateName={done:'Done',active:'In progress',todo:'To do',stopped:'Stopped'};
 const time=t=>{const d=new Date(t);return isNaN(d)?'':d.toLocaleString([],{month:'short',day:'numeric',hour:'numeric',minute:'2-digit',second:'2-digit'})};
 // Finished by its counts, never by the rounded percentage (199 of 200 shows 100%).
 const isDone=d=>{const t=Number(d.total)||0;return t>0?(Number(d.done)||0)>=t:(Number(d.pct)||0)>=100};
@@ -230,20 +233,21 @@ const badge=key=>{const b=brandOf(key);if(b.logo)return `<span class="pi pl"><im
 const accent=key=>{const c=colorOf(key);return c?` style="--accent:${c}"`:''};
 // What a waiting thread asks, above its bar.
 const waitBox=d=>isWaiting(d)?`<div class="wait" role="status"><b>${esc(waitLabel(d))}</b>${d.waiting.since?` <span class="when">· since ${esc(time(d.waiting.since))}</span>`:''}${d.waiting.text?`<p>${esc(d.waiting.text)}</p>`:''}${openLink(d)?`<p>${openLink(d)}</p>`:''}</div>`:'';
-const card=(d,id,tag)=>{
+// A card's title is the page's h1 in a thread's own view, an h2 where cards are listed.
+const card=(d,id,tag,h='h2')=>{
   const steps=Array.isArray(d.steps)?d.steps:[];
   const pct=pctOf(d);
   const total=Number(d.total)||0,done=Number(d.done)||0;
   const rows=steps.map(s=>{
     const st=mark[s.state]?s.state:'todo';
     const pad=(Number(s.depth)||0)*24;
-    return `<li class="${st}${s.agent?' agent':''}" style="padding-inline-start:${pad}px"><span class="m">${s.agent?'⤷':mark[st]}</span><span class="t">${esc(s.label)}</span><span class="n">${esc(s.note)}</span></li>`;
+    return `<li class="${st}${s.agent?' agent':''}" style="padding-inline-start:${pad}px"><span class="m" aria-hidden="true">${s.agent?'⤷':mark[st]}</span><span class="t"><span class="vh">${s.agent?`Subagent, ${stateName[st].toLowerCase()}`:stateName[st]}: </span>${esc(s.label)}</span><span class="n">${esc(s.note)}</span></li>`;
   }).join('');
   const finished=isDone(d)&&!isWaiting(d),stale=isStale(d);
   const meta=(total?`${done} of ${total} steps done`:'')+(d.updatedAt?` · ${stale?'no update since':isRefill(d)?'refreshed':'updated'} ${esc(time(d.updatedAt))}`:'');
   // A finished card, or one that stopped, can be cleared from the page.
   const clear=finished||stale||waitedLong(d)?`<button class="clear" data-id="${esc(id)}">Clear</button>`:'';
-  return `<section${stale?' class="stale"':''}><header><div class="pct">${pct}%</div><div>${tag?`<span class="tag">${esc(tag)}</span>`:''}<h2>${esc(d.title||'Progress')}</h2></div><div class="meta">${meta}${clear?'<br>'+clear:''}</div></header>${waitBox(d)}<div class="bar"><div class="fill" style="width:${pct}%"></div></div><ol>${rows}</ol></section>`;
+  return `<section${stale?' class="stale"':''}><header><div class="pct">${pct}%</div><div>${tag?`<span class="tag">${esc(tag)}</span>`:''}<${h}>${esc(d.title||'Progress')}</${h}></div><div class="meta">${meta}${clear?'<br>'+clear:''}</div></header>${waitBox(d)}<div class="bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${pct}" aria-label="${esc(d.title||'Progress')}"><div class="fill" style="width:${pct}%"></div></div><ol>${rows}</ol></section>`;
 };
 // Every project on the page, newest update first, each with its threads and a
 // name: the one its newest named document gives, else its id.
@@ -301,7 +305,7 @@ const wanted=()=>location.hash.slice(1);
     const key=g?g.key:view.startsWith('p-')?'chan_'+view.slice(2):'';
     const ok=/^chan_[A-Za-z0-9]+$/.test(key);
     if(picking&&picking!==key)picking='';
-    paint(`<div class="top"><h2>${badge(key)}${esc(g?g.name:view==='no-project'?'No project':'This project')}</h2><span class="links">${ok&&ready?`<button class="style" data-key="${esc(key)}" aria-expanded="${picking===key}">Name, icon and color</button>`:''}<a href="#all">All projects</a></span></div>`+(ok&&picking===key?picker(key):'')+active.map(x=>card(x.d,x.id)).join('')+(finished?`<h3>Finished last</h3>${card(finished.d,finished.id)}`:''),key);
+    paint(`<div class="top"><h1>${badge(key)}${esc(g?g.name:view==='no-project'?'No project':'This project')}</h1><span class="links">${ok&&ready?`<button class="style" data-key="${esc(key)}" aria-expanded="${picking===key}">Name, icon and color</button>`:''}<a href="#all">All projects</a></span></div>`+(ok&&picking===key?picker(key):'')+active.map(x=>card(x.d,x.id)).join('')+(finished?`<p class="lbl">Finished last</p>${card(finished.d,finished.id)}`:''),key);
   };
   // Every project as a tile: a ring for how far its threads still going are,
   // a line with a step-by-step bar for each of them, and the one that
@@ -334,7 +338,7 @@ const wanted=()=>location.hash.slice(1);
     // Every thread waiting on its person, across projects, above the tiles.
     const waiting=docs.filter(x=>isWaiting(x.d));
     const gname=x=>{const g=gs.find(g=>g.docs.includes(x));return g?`${badge(g.key)}${esc(g.name)} · `:''};
-    const waits=waiting.length?`<section class="waits" aria-label="Waiting on you"><h3>Waiting on you · ${waiting.length}</h3><ul>${waiting.map(x=>{const d=x.d;
+    const waits=waiting.length?`<section class="waits" aria-label="Waiting on you"><h2 class="lbl">Waiting on you · ${waiting.length}</h2><ul>${waiting.map(x=>{const d=x.d;
       return `<li><span class="wt">${gname(x)}${esc(d.title||'Progress')}</span><span class="wq"><b class="chip">${esc(waitLabel(d))}</b>${d.waiting.text?`: ${esc(d.waiting.text)}`:''}</span><span class="wa">${openLink(d)}<a href="#${threadView(x.id)}">Progress</a>${d.waiting.since?`<span class="when">since ${esc(time(d.waiting.since))}</span>`:''}</span></li>`}).join('')}</ul></section>`:'';
     const tile=g=>{
       // A thread waiting on its person stays listed, finished or not.
@@ -353,7 +357,7 @@ const wanted=()=>location.hash.slice(1);
     const stat=(n,w,cls)=>`<div class="stat${cls?' '+cls:''}"><b>${n}</b><span>${w}</span></div>`;
     $('empty').hidden=docs.length>0;
     $('empty').textContent='No progress yet. A thread shows up here at its first checklist update.';
-    paint(docs.length?`<header class="dash"><div><h2>All projects</h2><div class="meta">Updated ${esc(time(docs[0].d.updatedAt))}</div></div><div class="stats">${live.length?stat(all.pct+'%',all.total?`${all.done} of ${all.total} steps`:'done so far'):stat('–','nothing going')}${stat(live.length,`thread${live.length===1?'':'s'} going`)}${stat(agents,`agent${agents===1?'':'s'} running`)}${waiting.length?stat(waiting.length,`waiting on you`,'warn'):''}${quiet?stat(quiet,'gone quiet','warn'):''}</div></header>${waits}<div class="tiles">${gs.map(tile).join('')}</div>`:'','');
+    paint(docs.length?`<header class="dash"><div><h1>All projects</h1><div class="meta">Updated ${esc(time(docs[0].d.updatedAt))}</div></div><div class="stats">${live.length?stat(all.pct+'%',all.total?`${all.done} of ${all.total} steps`:'done so far'):stat('–','nothing going')}${stat(live.length,`thread${live.length===1?'':'s'} going`)}${stat(agents,`agent${agents===1?'':'s'} running`)}${waiting.length?stat(waiting.length,`waiting on you`,'warn'):''}${quiet?stat(quiet,'gone quiet','warn'):''}</div></header>${waits}<div class="tiles">${gs.map(tile).join('')}</div>`:'','');
   };
   // One thread: its full card, under links to its project and to the dashboard.
   const thread=(gs,view)=>{
@@ -364,7 +368,7 @@ const wanted=()=>location.hash.slice(1);
     document.title=`${x&&isWaiting(x.d)?'(1) ':''}${x?x.d.title||'Progress':'Thread'}: live progress`;
     $('empty').hidden=!!x;
     $('empty').textContent='This thread is no longer on the page: it was cleared.';
-    paint(`<div class="top">${g?`<a href="#${viewOf(g.key)}">${badge(g.key)}${esc(g.name)}</a>`:'<span></span>'}<a href="#all">All projects</a></div>`+(x?card(x.d,x.id):''),g?g.key:'');
+    paint(`<div class="top">${g?`<a href="#${viewOf(g.key)}">${badge(g.key)}${esc(g.name)}</a>`:'<span></span>'}<a href="#all">All projects</a></div>`+(x?card(x.d,x.id,'','h1'):''),g?g.key:'');
   };
   const draw=()=>{
     if(!loaded)return;
