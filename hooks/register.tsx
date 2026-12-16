@@ -755,8 +755,9 @@ type PageCache = { page?: { link: string; slug: string; sharedLive?: string } }
 // relay with its tags escaped (&lt;project id="…" name="…"&gt;), carries the
 // name; later wakes name the id alone. So the tag is read in both forms, its
 // attributes as quoted values, and an escaped tag's values unescaped twice.
-const PROJECT_TAG = /(<|&lt;)project\s+id="(chan_[A-Za-z0-9]+)"((?:\s+[A-Za-z_:-]+="[^"]*")*)/
-const NAME_ATTR = /\sname="([^"]*)"/
+// An escaped tag's quotes may be escaped too (&quot;).
+const PROJECT_TAG = /(<|&lt;)project\s+id=(?:"|&quot;)(chan_[A-Za-z0-9]+)(?:"|&quot;)((?:\s+[A-Za-z_:-]+=(?:"[^"]*"|&quot;(?:(?!&quot;)[^"])*&quot;))*)/
+const NAME_ATTR = /\sname=(?:"([^"]*)"|&quot;((?:(?!&quot;)[^"])*)&quot;)/
 
 // An attribute's text with the entities a wake writes turned back into characters.
 const unescapeAttr = (s: string): string =>
@@ -771,7 +772,8 @@ const unescapeAttr = (s: string): string =>
 const projectIn = (text: string): Project | undefined => {
   const at = PROJECT_TAG.exec(text)
   if (at === null) return undefined
-  const raw = NAME_ATTR.exec(at[3] ?? '')?.[1] ?? ''
+  const attr = NAME_ATTR.exec(at[3] ?? '')
+  const raw = attr?.[1] ?? attr?.[2] ?? ''
   const once = unescapeAttr(raw)
   const name = (at[1] === '<' ? once : unescapeAttr(once)).trim().slice(0, 80)
   return name === '' ? { id: at[2]! } : { id: at[2]!, name }
