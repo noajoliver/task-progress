@@ -41,6 +41,7 @@ a.row{color:inherit;text-decoration:none}a.row:hover,a.row:focus-visible{backgro
 .links{display:flex;gap:8px 20px;align-items:baseline;flex-wrap:wrap}
 .style{font:600 14px Archivo,system-ui,sans-serif;color:var(--ink);background:none;border:0;padding:0;text-decoration:underline;cursor:pointer}
 .pick{border:1px solid var(--line);padding:16px;margin:-12px 0 32px}
+.nm{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:16px}.nm label{font-size:14px;color:var(--grey);width:100%}.nm input{font:16px Archivo,system-ui,sans-serif;color:var(--ink);background:var(--bg);border:1px solid var(--line);padding:6px 10px;flex:1 1 240px}.nm button{font:600 14px Archivo,system-ui,sans-serif;color:var(--ink);background:none;border:1px solid var(--ink);padding:6px 14px;cursor:pointer}
 .pick p{margin:0 0 8px;font-size:14px;color:var(--grey)}.pick p.err{color:var(--red)}
 .sw,.ic{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:16px}.ic{margin-bottom:0}
 .sw button{width:30px;height:30px;border-radius:50%;border:0;background:var(--pc);cursor:pointer}
@@ -166,7 +167,7 @@ const COLORS={aqua:'#0e9aa7',blue:'#2f6fe4',green:'#2b9a48',magenta:'#c9348a',or
 // What the page shows, and what the database last gave (to undo a refused pick).
 let styles=new Map(),saved=new Map();
 // Only names on these lists are used, so a stored value never reaches the markup.
-const styleOf=key=>{const s=key&&styles.get(key)||{};return{icon:Object.hasOwn(ICONS,s.icon)?s.icon:'',color:Object.hasOwn(COLORS,s.color)?s.color:''}};
+const styleOf=key=>{const s=key&&styles.get(key)||{};return{icon:Object.hasOwn(ICONS,s.icon)?s.icon:'',color:Object.hasOwn(COLORS,s.color)?s.color:'',name:typeof s.name==='string'?s.name.trim().slice(0,80):''}};
 const svg=name=>`<svg viewBox="0 0 256 256" fill="currentColor" aria-hidden="true"><path d="${ICONS[name]}"/></svg>`;
 // A project with no icon set shows the Projects icon in its color; one with neither shows nothing.
 const badge=key=>{const s=styleOf(key);return s.icon||s.color?`<span class="pi" style="--pc:${s.color?COLORS[s.color]:'var(--grey)'}">${svg(s.icon||'Projects')}</span>`:''};
@@ -197,7 +198,8 @@ const groups=docs=>{
     const n=x.d.project&&typeof x.d.project.name==='string'?x.d.project.name.trim():'';
     if(!g.name&&n)g.name=n;
   }
-  for(const g of by.values())if(!g.name)g.name=g.key?'Project '+g.key.slice(5,13):'No project';
+  // A name set on the page wins: a thread may not have learned its project's name.
+  for(const g of by.values()){const n=styleOf(g.key).name;if(n)g.name=n;if(!g.name)g.name=g.key?'Project '+g.key.slice(5,13):'No project';}
   return [...by.values()];
 };
 // The view the link names: a project's own (#p-…, or #no-project), or none.
@@ -211,13 +213,16 @@ const wanted=()=>location.hash.slice(1);
   // The project whose picker is open, and what its last save answered.
   let picking='',pickNote='';
   const picker=key=>{const s=styleOf(key);
-    return `<div class="pick"><p>Color</p><div class="sw">${Object.keys(COLORS).map(c=>`<button data-color="${c}" style="--pc:${COLORS[c]}" aria-label="${c}" title="${c}" aria-pressed="${s.color===c}"></button>`).join('')}</div><p>Icon</p><div class="ic">${Object.keys(ICONS).map(n=>`<button data-icon="${n}" aria-label="${n}" title="${n}" aria-pressed="${(s.icon||'')===n}">${svg(n)}</button>`).join('')}</div>${pickNote?`<p class="err" role="status">${esc(pickNote)}</p>`:''}</div>`};
+    return `<div class="pick"><form class="nm"><label for="pname">Name</label><input id="pname" maxlength="80" value="${esc(s.name)}" placeholder="As the Projects app names it" autocomplete="off"><button type="submit">Save name</button></form><p>Color</p><div class="sw">${Object.keys(COLORS).map(c=>`<button data-color="${c}" style="--pc:${COLORS[c]}" aria-label="${c}" title="${c}" aria-pressed="${s.color===c}"></button>`).join('')}</div><p>Icon</p><div class="ic">${Object.keys(ICONS).map(n=>`<button data-icon="${n}" aria-label="${n}" title="${n}" aria-pressed="${(s.icon||'')===n}">${svg(n)}</button>`).join('')}</div>${pickNote?`<p class="err" role="status">${esc(pickNote)}</p>`:''}</div>`};
   // Draw a view, tinted in its project's color, keeping the focus on the
   // button that had it, as a live update redraws the whole view.
   const paint=(html,key)=>{
     const a=document.activeElement,f=a&&a.closest&&a.closest('#threads')?['data-color','data-icon','data-key','data-id'].find(n=>a.hasAttribute(n)):'';
     const fv=f?a.getAttribute(f):'';
+    // A name being typed survives a redraw, with its caret.
+    const typing=$('pname'),tv=typing&&typing.value,tf=typing&&typing===a,ts=tf&&[a.selectionStart,a.selectionEnd];
     const el=$('threads');el.innerHTML=html;
+    const nt=$('pname');if(nt&&typing){nt.value=tv;if(tf){nt.focus();nt.setSelectionRange(ts[0],ts[1]);}}
     const c=styleOf(key).color;if(c)el.style.setProperty('--accent',COLORS[c]);else el.style.removeProperty('--accent');
     if(f){const b=[...el.querySelectorAll(`[${f}]`)].find(b=>b.getAttribute(f)===fv);if(b)b.focus();}
   };
@@ -233,7 +238,7 @@ const wanted=()=>location.hash.slice(1);
     const key=g?g.key:view.startsWith('p-')?'chan_'+view.slice(2):'';
     const ok=/^chan_[A-Za-z0-9]+$/.test(key);
     if(picking&&picking!==key)picking='';
-    paint(`<div class="top"><h2>${badge(key)}${esc(g?g.name:view==='no-project'?'No project':'This project')}</h2><span class="links">${ok?`<button class="style" data-key="${esc(key)}" aria-expanded="${picking===key}">Icon and color</button>`:''}<a href="#all">All projects</a></span></div>`+(ok&&picking===key?picker(key):'')+active.map(x=>card(x.d,x.id)).join('')+(finished?`<h3>Finished last</h3>${card(finished.d,finished.id)}`:''),key);
+    paint(`<div class="top"><h2>${badge(key)}${esc(g?g.name:view==='no-project'?'No project':'This project')}</h2><span class="links">${ok?`<button class="style" data-key="${esc(key)}" aria-expanded="${picking===key}">Name, icon and color</button>`:''}<a href="#all">All projects</a></span></div>`+(ok&&picking===key?picker(key):'')+active.map(x=>card(x.d,x.id)).join('')+(finished?`<h3>Finished last</h3>${card(finished.d,finished.id)}`:''),key);
   };
   // Every project: its threads still going, each as one line with its bar,
   // and the one that finished last.
@@ -277,21 +282,29 @@ const wanted=()=>location.hash.slice(1);
   };
   addEventListener('hashchange',()=>{picking='';pickNote='';draw();scrollTo(0,0)});
   // Clear removes that thread's document; the thread writes a new one at its next update.
+  // Save a project's whole style: what was changed, and the rest as it stands.
+  const save=async(key,change)=>{
+    const was=styleOf(key),next={...was,...change};
+    styles.set(key,next);pickNote='';draw();
+    try{await db.doc('projects/'+key).set(next);}
+    catch(e){
+      if(saved.has(key))styles.set(key,saved.get(key));else styles.delete(key);
+      pickNote=e&&e.code==='invalid_argument'?'Only the owner or an editor can set this project\'s name, icon and color.':'Could not save.';
+      draw();
+    }
+  };
+  $('threads').addEventListener('submit',ev=>{
+    if(!ev.target.closest('.nm'))return;
+    ev.preventDefault();
+    if(picking)save(picking,{name:$('pname').value.trim().slice(0,80)});
+  });
   $('threads').addEventListener('click',async ev=>{
     const o=ev.target.closest('button.style');
     if(o){picking=picking===o.dataset.key?'':o.dataset.key;pickNote='';draw();return;}
     const p=ev.target.closest('.pick button');
     if(p&&picking){
-      // Save the whole style: the color or icon picked, and the other as it stands.
-      const key=picking,was=styleOf(key);
-      const next={icon:p.dataset.icon||was.icon,color:p.dataset.color||was.color};
-      styles.set(key,next);pickNote='';draw();
-      try{await db.doc('projects/'+key).set(next);}
-      catch(e){
-        if(saved.has(key))styles.set(key,saved.get(key));else styles.delete(key);
-        pickNote=e&&e.code==='invalid_argument'?'Only the owner or an editor can set this project\'s icon and color.':'Could not save the icon and color.';
-        draw();
-      }
+      if(p.dataset.icon)save(picking,{icon:p.dataset.icon});
+      else if(p.dataset.color)save(picking,{color:p.dataset.color});
       return;
     }
     const b=ev.target.closest('button.clear');if(!b)return;
