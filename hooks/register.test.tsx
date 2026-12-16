@@ -1256,7 +1256,10 @@ test('a reply that opens with a question is a wait; a question further down, in 
   await $.tool.call({ tool: POST, text: 'Done: the [PR](https://x.test/?a=1) is open, with `a?b`.\n\nWant me to add tests too?' } as never)
   await settle()
   expect(waits(calls)).toEqual(['none'])
-  await $.tool.call({ tool: POST, text: 'I need one thing. **Should the page keep finished threads?** Then I can go on.\n\nDetails below.' } as never)
+  await $.tool.call({ tool: POST, text: '## What went wrong?\n\n**Why did CI fail?** A flaky test.\n\n> Can it run?' } as never)
+  await settle()
+  expect(waits(calls)).toEqual(['none'])
+  await $.tool.call({ tool: POST, text: '## Status\nI need one thing. Should the page keep **finished** threads? Then I can go on.\n\nDetails below.' } as never)
   await settle()
   expect(waits(calls)[1]).toEqual({ kind: 'question', text: 'Should the page keep finished threads?', since: expect.any(String) })
   // The same question again changes nothing on the page.
@@ -1369,4 +1372,33 @@ test('a session waiting only for its next input is no wait', { options: { livePa
   await $.session.state({ status: 'idle' })
   await settle()
   expect(waits(calls)).toEqual(['none'])
+})
+
+test("a wake that shows the person's earlier message beside its own report leaves the wait", { options: { livePage: PAGE_ID } }, async ($, on) => {
+  const calls: McpCall[] = []
+  engine(on)
+  artifacts(on, calls)
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await $.tool.call(card('Job\n\n✱ One'))
+  await $.tool.call({ tool: DECIDE, question: 'Merge?', options: [], recommended: 0 } as never)
+  const context = `<wake reason="project-activity"><project id="chan_A1" type="project"><thread ts="cmsg_T1"><message from="human" trust="principal" id="cmsg_2">earlier words</message><message trigger="true" from="agent" trust="relay" id="cmsg_3">another thread finished</message></thread></project></wake>`
+  await $.prompt.submit({ text: context, wait: true, origin: { kind: 'projects-relay' } })
+  await $.prompt.submit({ text: '<wake reason="decision-expired"><project id="chan_A1" type="project"></project></wake>', wait: true, origin: { kind: 'projects-relay' } })
+  await settle()
+  expect(waits(calls)).toEqual(['none', { kind: 'decision', text: 'Merge?', since: expect.any(String) }])
+})
+
+test('a wait that changes while a checklist update is on its way is written as it stands', { options: { livePage: PAGE_ID } }, async ($, on) => {
+  const calls: McpCall[] = []
+  engine(on)
+  artifacts(on, calls)
+  on('session.state', (_, e) => ({ status: e.status }))
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await $.session.state({ status: 'waiting', waitingFor: 'permission prompt' })
+  // The prompt is answered while the first checklist write waits its turn.
+  const going = $.tool.call(card('Job\n\n✱ One'))
+  await $.session.state({ status: 'busy' })
+  await going
+  await settle()
+  expect(waits(calls).at(-1)).toEqual('none')
 })

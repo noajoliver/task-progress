@@ -795,6 +795,16 @@ async function changeWait(
   }
 }
 
+// A document with the session's wait as it stands now.
+async function withWait(
+  $: Pick<EngineInterface, 'state'>,
+  session: string | undefined,
+  doc: PageDoc,
+): Promise<PageDoc> {
+  const shown = session === undefined ? undefined : shownWait((await read($, waitingOf).catch(() => undefined))?.[session])
+  return shown === undefined ? doc : { ...doc, waiting: { ...shown } }
+}
+
 // How long a checklist call waits for its page write.
 const PAGE_WAIT = 5000
 
@@ -867,8 +877,9 @@ const waitText = (text: string): string | undefined => {
 }
 
 // The question a reply opens with: a sentence ending in "?" in its first
-// paragraph, where a reply that needs an answer puts its ask. Code, links and
-// bold marks are left out first, so a "?" in a URL or a snippet never counts.
+// paragraph, where a reply that needs an answer puts its ask. Code, links,
+// headings, quotes and bold lead-ins are left out first, so a "?" in a URL, a
+// snippet or a title never counts.
 const questionIn = (text: string): string | undefined => {
   const first = text.trim().split(/\n\s*\n/)[0] ?? ''
   const prose = first
@@ -876,8 +887,12 @@ const questionIn = (text: string): string | undefined => {
     .replace(/`[^`\n]*`/g, ' ')
     .replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')
     .replace(/https?:\/\/\S+/g, ' ')
+    // A heading or a quote asks nothing, nor does a bold question with its
+    // answer after it on the same line ("**Why did CI fail?** A flaky test.").
+    .replace(/^\s*[#>].*$/gm, ' ')
+    .replace(/\*\*[^*\n]*\?\*\*(?=[ \t]*[^\s])/g, ' ')
     .replace(/\*\*|__/g, '')
-    .replace(/^\s*(?:[#>]+|[-*]\s)\s*/gm, '')
+    .replace(/^\s*[-*]\s+/gm, '')
   const asked = prose
     .split(/(?<=[.!?:])\s+|\n/)
     .map(x => x.trim())
@@ -916,10 +931,15 @@ const askOf = (call: Record<string, unknown>): { kind: WaitKind; text?: string }
 const PERSON_ORIGINS = new Set(['composer', 'bridge', 'sdk'])
 const fromPerson = (text: string, origin: string): boolean => {
   if (!/<wake[\s>]/.test(text)) return PERSON_ORIGINS.has(origin)
+  // The message the wake is for, not one shown beside it as context.
+  const trigger = [...text.matchAll(/<message\b[^>]*>/g)].some(
+    m => /\btrigger="true"/.test(m[0]) && /\bfrom="human"/.test(m[0]),
+  )
+  const reason = /<wake\b[^>]*\breason="([^"]*)"/.exec(text)?.[1] ?? ''
   return (
-    /<message\b[^>]*\bfrom="human"/.test(text) ||
+    trigger ||
     /<cited\b[^>]*\bauthor="user"/.test(text) ||
-    /<wake\b[^>]*\breason="[^"]*decision/i.test(text)
+    (/decision/i.test(reason) && !/expire|close|withdraw|cancel/i.test(reason))
   )
 }
 
@@ -1441,11 +1461,15 @@ export const register: Register = (on, options) => {
         session === undefined ? undefined : v?.[session]
       const project = mine(await read($, projectOf).catch(() => undefined))
       const thread = mine(await read($, threadOf).catch(() => undefined))
-      const waiting = shownWait(mine(await read($, waitingOf).catch(() => undefined)))
-      const doc = pageDoc(applied.m, list, applied.ids, now, project, { thread, waiting })
+      // From here a wait's change is queued for the page too; this document
+      // reads the wait when its turn to be written comes, so neither one
+      // written before it is overwritten with an older wait.
       if (session !== undefined)
         await update($, pageSent, v => (v[session] === true ? v : { ...v, [session]: true })).catch(() => undefined)
-      const work = queuePage(() => writePage($, { op: 'set', data: doc }, livePageOption, project?.id, pageCache))
+      const doc = pageDoc(applied.m, list, applied.ids, now, project, { thread })
+      const work = queuePage(async () =>
+        writePage($, { op: 'set', data: await withWait($, session, doc) }, livePageOption, project?.id, pageCache),
+      )
       const waited = $.clock.sleep(PAGE_WAIT).then(
         () => `failed: no answer from the artifacts server within ${PAGE_WAIT / 1000} s`,
         () => new Promise<string>(() => {}),
