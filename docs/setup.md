@@ -233,7 +233,7 @@ Each member then switches on the projects they want on it (below). Nothing reach
 
 ### What each member does
 
-Steps 2 to 6, as for anyone on their own: add the plugin to their claude.ai account, publish their own page, point their threads at it, and check it works. Then, for each project to share, open its view on their own page, click **Name, icon and color** and **Show it on the team page**. Its threads start writing to the team page within a minute, with the name, icon and color the project has on their own page.
+With the plugin and the team page set through managed settings, a member needs no setup of their own: their first project thread offers to make them their own progress page and waits for a yes. On yes it publishes the page and records its link on the team page, under their id, and their threads find it there from then on. "Don't ask again" records that too. A member can still do steps 2 to 6 by hand instead, as anyone on their own; a page set that way wins. Then, for each project to share, open its view on their own page, click **Name, icon and color** and **Show it on the team page**. Its threads start writing to the team page within a minute, with the name, icon and color the project has on their own page.
 
 If managed settings don't reach where a member's threads run, they set `TASK_PROGRESS_TEAM_PAGE` themselves, as in step 4.
 

@@ -1187,6 +1187,7 @@ export type TeamState = {
   copied: Map<string, string>
   shared: Set<string>
   cleaned: Map<string, boolean>
+  own?: { at: number; found: OwnPage }
 }
 
 export const newTeamState = (): TeamState => ({
@@ -1290,6 +1291,76 @@ async function clearedAt($: PageDollar, at: { server: string; page: { slug: stri
   return !got.isError && /"exists"\s*:\s*false/.test(textOf(got))
 }
 
+// The member's id on a team page, asked once a page (db_whoami); undefined
+// once known, else why not.
+async function memberOn(
+  $: PageDollar,
+  at: { server: string; page: { slug: string } },
+  team: TeamState,
+): Promise<string | undefined> {
+  if (team.member?.slug === at.page.slug) return undefined
+  const got = await $.mcp.call(at.server, 'db_whoami', { slug: at.page.slug })
+  const id = got.isError ? undefined : memberIdIn(textOf(got))
+  if (id === undefined) return `failed: db_whoami on ${at.server} gave no id: ${textOf(got).slice(0, 200)}`
+  team.member = { slug: at.page.slug, id }
+  return undefined
+}
+
+// A person with a team page and no page of their own set finds it there: the
+// link a thread of theirs wrote to their member document (`page`), or that
+// they said not to make one (`noPage`). Read again once a minute while there
+// is none; undefined where the team page can't say.
+export type OwnPage = { page?: string; declined: boolean; member: string; slug: string }
+const OWN_PAGE_LINK = /^(https:\/\/claude\.ai\/artifact\/[A-Za-z0-9_-]{8,64}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/
+
+async function ownPageViaTeam(
+  $: PageDollar & Pick<EngineInterface, 'clock'>,
+  teamOption: string,
+  team: TeamState,
+): Promise<OwnPage | undefined> {
+  const now = await $.clock.now()
+  if (team.own !== undefined && (team.own.found.page !== undefined || now - team.own.at < SWITCH_TTL))
+    return team.own.found
+  const link = await teamSettingOf($, teamOption)
+  if (link === '') return undefined
+  const at = await pageAt($, link, team.cache)
+  if (typeof at === 'string') return team.own?.found
+  if ((await memberOn($, at, team)) !== undefined || team.member === undefined) return team.own?.found
+  const got = await $.mcp.call(at.server, 'db_get', { slug: at.page.slug, path: `people/${team.member.id}` })
+  if (got.isError) return team.own?.found
+  const doc = storedDoc(textOf(got))
+  const page = typeof doc?.page === 'string' && OWN_PAGE_LINK.test(doc.page.trim()) ? doc.page.trim() : undefined
+  const found: OwnPage = { page, declined: doc?.noPage === true, member: team.member.id, slug: at.page.slug }
+  team.own = { at: now, found }
+  return found
+}
+
+// The own page setting a run uses: the option, else the environment variable
+// (read where it is used), else the page found through the team page.
+async function ownPageSetting(
+  $: PageDollar & Pick<EngineInterface, 'clock'>,
+  option: string,
+  teamOption: string,
+  team: TeamState,
+): Promise<{ setting: string; own?: OwnPage }> {
+  if ((await pageSettingOf($, option)) !== '') return { setting: option }
+  const own = await ownPageViaTeam($, teamOption, team).catch(() => undefined)
+  return { setting: own?.page ?? '', own }
+}
+
+// What a project thread is told when its person has a team page and no page
+// of their own: offer to make one, once, and wait for a yes.
+const ownPageOffer = (own: OwnPage, tool: string): string => {
+  const decide = tool.replace(/update_progress_checklist$/, 'request_decision')
+  return `# Your person's own progress page
+
+This person's threads can write to their team's progress page, but they have no progress page of their own, so this thread's progress reaches neither. In this thread, offer once to make one${decide !== tool ? ` with a decision card (\`${decide}\`)` : ''}: "Make your own progress page?", with the options "Make it", "Not now" and "Don't ask again". Do nothing about it before they answer, and don't let it hold up their work.
+
+- "Make it": publish page/index.html from github.com/noajoliver/task-progress as an artifact of theirs named "Thread progress", with a database (read: view, write: admin). Then record its link (https://claude.ai/artifact/<id>) on the team page: db_write on slug ${own.slug}, one op \`update\` on path \`people/${own.member}\` with data {"page": "<link>"} (a \`set\` with the same data if that document doesn't exist yet). Tell them the link, that it is private to them, and that their threads write to it from their next update. A project shows on the team page once they switch it on in that project's "Name, icon and color" on their page.
+- "Don't ask again": the same write with data {"noPage": true}.
+- "Not now": nothing; a later thread asks again.`
+}
+
 // Writes one change to this session's document on the team page, where its
 // project is switched on; a project switched off takes back what this run
 // wrote there. Answers how it went, in a few words.
@@ -1317,12 +1388,9 @@ async function writeTeam(
   if (!on && wasOn && !team.cleaned.has(cleanKey)) team.cleaned.set(cleanKey, false)
   const at = await pageAt($, link, team.cache)
   if (typeof at === 'string') return at
-  if (team.member?.slug !== at.page.slug) {
-    const got = await $.mcp.call(at.server, 'db_whoami', { slug: at.page.slug })
-    const id = got.isError ? undefined : memberIdIn(textOf(got))
-    if (id === undefined) return `failed: db_whoami on ${at.server} gave no id: ${textOf(got).slice(0, 200)}`
-    team.member = { slug: at.page.slug, id }
-  }
+  const asked = await memberOn($, at, team)
+  if (asked !== undefined) return asked
+  if (team.member === undefined) return 'failed: no member id'
   const path = `people/${team.member.id}/${pageDocPath(await $.session.id())}`
   if (!on) {
     let outcome = 'off'
@@ -1360,15 +1428,13 @@ async function writeTeam(
     }
     return wrote
   }
-  // The member's own document lists them on the page: made once a run.
+  // The member's own document lists them on the page: made once a run. An
+  // update keeps what else it holds (their own page's link); a set makes it.
   if (!team.listed.has(at.page.slug)) {
-    const listed = await writeAt(
-      $,
-      link,
-      { op: 'set', data: { updatedAt: new Date(now).toISOString() } },
-      team.cache,
-      `people/${team.member.id}`,
-    )
+    const member = `people/${team.member.id}`
+    const data = { updatedAt: new Date(now).toISOString() }
+    const op = (await clearedAt($, at, member)) ? 'set' : 'update'
+    const listed = await writeAt($, link, { op, data }, team.cache, member)
     if (!listed.startsWith('written')) return listed
     team.listed.add(at.page.slug)
   }
@@ -2178,7 +2244,10 @@ export const register: Register = (on, options) => {
   const activity = flag('activity', true)
   const card = flag('checklist', true)
   const stepFigures = flag('subtaskProgress', true)
-  const livePageOption = typeof options.livePage === 'string' ? options.livePage.trim() : ''
+  const livePageSetting = typeof options.livePage === 'string' ? options.livePage.trim() : ''
+  // The own page this run writes to: the setting, or one found through the
+  // team page (ownPageSetting), looked up again as hooks run.
+  let livePageOption = livePageSetting
   const teamPageOption = typeof options.teamPage === 'string' ? options.teamPage.trim() : ''
   // The live page's writes, in order; its id once looked up; whether it is public.
   let pageWork: Promise<string> = Promise.resolve('off')
@@ -2339,8 +2408,7 @@ export const register: Register = (on, options) => {
     }
   })
 
-  if (nudge) {
-    on('prompt.compose', async ($, e, next) => {
+  on('prompt.compose', async ($, e, next) => {
       const { sections } = await next(e)
       // A project thread, run in the cloud or over Remote Control, is known by
       // its checklist tool. Its person sees the card, not the pane, so with the
@@ -2360,14 +2428,22 @@ export const register: Register = (on, options) => {
       const hasTaskList = names.has('TaskCreate') || names.has('TodoWrite')
       const isChecklist =
         tool !== undefined && (tool === KNOWN_CHECKLIST_TOOL || !hasTaskList)
-      if (isChecklist && !card) return { sections }
-      const text = isChecklist ? checklistNudge(tool, stepFigures) : NUDGE
-
-      return {
-        sections: [...sections, { id: 'task-progress:nudge', text, scope: 'session' }],
+      const added: { id: string; text: string; scope: 'session' }[] = []
+      if (nudge && !(isChecklist && !card)) {
+        const text = isChecklist ? checklistNudge(tool, stepFigures) : NUDGE
+        added.push({ id: 'task-progress:nudge', text, scope: 'session' })
       }
+      // A project thread whose person has a team page but no page of their own
+      // offers to make one.
+      if (tool === KNOWN_CHECKLIST_TOOL) {
+        const found = await ownPageSetting($, livePageSetting, teamPageOption, team).catch(() => undefined)
+        if (found !== undefined) livePageOption = found.setting
+        const own = found?.own
+        if (own !== undefined && own.page === undefined && !own.declined)
+          added.push({ id: 'task-progress:own-page', text: ownPageOffer(own, tool), scope: 'session' })
+      }
+      return added.length === 0 ? { sections } : { sections: [...sections, ...added] }
     })
-  }
 
   // Every tool call: the loop's latest activity. A checklist update also mirrors
   // its steps and sends the card the list with its summary and the agents under
@@ -2532,6 +2608,9 @@ export const register: Register = (on, options) => {
         return found
       }
       const work = queuePage(async () => {
+        // A page of the person's own found through the team page, if theirs is not set.
+        const found = await ownPageSetting($, livePageSetting, teamPageOption, team).catch(() => undefined)
+        if (found !== undefined) livePageOption = found.setting
         const project = await named()
         const doc = pageDoc(applied.m, list, applied.ids, now, project, { thread })
         return writePage($, { op: 'set', data: await withWait($, session, doc) }, livePageOption, project?.id, pageCache)

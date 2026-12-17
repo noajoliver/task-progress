@@ -2462,7 +2462,10 @@ test(
     await $.prompt.submit({ text: wake('chan_A1'), wait: true, origin: { kind: 'projects-relay' } })
     await $.tool.call(card('Job\n\n✓ One'))
     await settle()
-    expect(calls).toEqual([])
+    // The team page is asked for a page of the person's own, and nothing is
+    // written anywhere.
+    expect(calls.filter(c => c.tool === 'db_write')).toEqual([])
+    expect(calls.filter(c => c.tool === 'db_get').map(c => c.args.path)).toEqual(['people/u_me'])
   },
 )
 
@@ -2846,4 +2849,55 @@ test('a switched-off project is cleaned from each team page the run is pointed a
     'people/u_me/projects/chan_A1',
     'people/u_me/brands/chan_A1',
   ])
+})
+
+
+// ---- a person's own page, found through the team page --------------------------
+
+test("a thread finds its person's own page through the team page and writes there", { options: { teamPage: TEAM_ID } }, async ($, on) => {
+  const calls: McpCall[] = []
+  engine(on)
+  const docs = twoPages(on, calls, { 'projects/chan_A1': { team: true } })
+  docs.set(`${TEAM_ID} people/u_me`, { version: 1, data: { page: PAGE_ID, updatedAt: '2026-12-16T00:00:00.000Z' } })
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await $.prompt.submit({ text: wake('chan_A1'), wait: true, origin: { kind: 'projects-relay' } })
+  await $.tool.call(card('Job\n\n✱ One'))
+  await settle()
+  expect(docs.has(`${PAGE_ID} progress/sess_1`)).toBe(true)
+  expect(docs.has(`${TEAM_ID} people/u_me/progress/sess_1`)).toBe(true)
+  // The member document keeps the link: the mod's write is an update.
+  const member = teamWrites(calls).filter(w => w.path === 'people/u_me')
+  expect(member.length).toBeGreaterThan(0)
+  expect(member.every(w => w.op === 'update')).toBe(true)
+})
+
+test("a project thread with a team page and no page of its person's own offers to make one", { options: { teamPage: TEAM_ID } }, async ($, on) => {
+  const calls: McpCall[] = []
+  on('prompt.compose', () => ({ sections: [] }))
+  engine(on)
+  twoPages(on, calls)
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  const sections = await $.prompt.compose({ ...COMPOSE, tools: [CHECKLIST] })
+  const offer = sections.sections.find(x => x.id === 'task-progress:own-page')
+  expect(offer?.text).toContain('Make your own progress page?')
+  expect(offer?.text).toContain(`db_write on slug ${TEAM_ID}`)
+  expect(offer?.text).toContain('people/u_me')
+  expect(offer?.text).toContain('mcp__hearthbot__request_decision')
+})
+
+test('no offer once the person said not to ask, or has a page, or has no team page', { options: { teamPage: TEAM_ID } }, async ($, on) => {
+  const calls: McpCall[] = []
+  let t = 1_800_000_000_000
+  on('prompt.compose', () => ({ sections: [] }))
+  engine(on, [], [], false, () => t)
+  const docs = twoPages(on, calls)
+  docs.set(`${TEAM_ID} people/u_me`, { version: 1, data: { noPage: true } })
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  const ids = async () =>
+    (await $.prompt.compose({ ...COMPOSE, tools: [CHECKLIST] })).sections.map(x => x.id)
+  expect(await ids()).not.toContain('task-progress:own-page')
+  // Asked again after a minute: a page recorded since is used, with no offer.
+  docs.set(`${TEAM_ID} people/u_me`, { version: 2, data: { page: PAGE_ID } })
+  t += 61 * 1000
+  expect(await ids()).not.toContain('task-progress:own-page')
 })
