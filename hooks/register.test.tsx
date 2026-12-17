@@ -78,12 +78,16 @@ const engine = (
   calls: Record<string, unknown>[] = [],
   refuseChecklist = false,
   clock?: () => number,
+  opened: string[] = [],
 ) => {
   let n = 0
   let t = 1_700_000_000_000
   on('clock.now', () => ({ value: clock === undefined ? t++ : clock() }))
   on('command.register', () => ({ value: { command: 'task-progress' } }))
-  on('ui.open', () => ({ value: { isPlaced: true } }))
+  on('ui.open', (_, e) => {
+    opened.push(e.id)
+    return { value: { isPlaced: true } }
+  })
   on('ui.close', () => ({ value: undefined }))
   on('session.start', (_, e) => ({ cwd: e.cwd }))
   on('tool.call', (_, e) => {
@@ -882,7 +886,7 @@ type McpCall = { server: string; tool: string; args: Record<string, unknown> }
 
 // The page writes run behind the checklist call: let them finish.
 const settle = async () => {
-  for (let i = 0; i < 500; i++) await Promise.resolve()
+  for (let i = 0; i < 2000; i++) await Promise.resolve()
 }
 
 // The artifacts server beneath the page writer: get_artifact gives the page's
@@ -2409,10 +2413,13 @@ test(
     expect(team.map(w => `${w.op} ${w.path}`)).toEqual([
       'set people/u_me',
       'set people/u_me/progress/sess_1',
+      'set people/u_me/projects/chan_A1',
       'set people/u_me/progress/sess_1',
     ])
     expect(team[1]!.data).toMatchObject({ title: 'Job', project: { id: 'chan_A1', name: 'Shop' } })
-    expect(team[2]!.ifVersion).toBe(1)
+    // The project's picks go with it, once while they stay the same.
+    expect(team[2]!.data).toEqual({ team: true, color: 'red' })
+    expect(team[3]!.ifVersion).toBe(1)
     // The member's id is asked once, and the switch is read from the own page.
     expect(calls.filter(c => c.tool === 'db_whoami').map(c => c.args.slug)).toEqual([TEAM_ID])
     expect(calls.filter(c => c.tool === 'db_get' && c.args.path === 'projects/chan_A1').map(c => c.args.slug)).toEqual([PAGE_ID])
@@ -2430,8 +2437,16 @@ test(
     await $.prompt.submit({ text: wake('chan_A1'), wait: true, origin: { kind: 'projects-relay' } })
     await $.tool.call(card('Job\n\n✱ One'))
     await settle()
-    expect(calls.filter(c => c.args.slug === TEAM_ID)).toEqual([])
-    expect(calls.filter(c => c.tool === 'db_whoami')).toEqual([])
+    // Its picks say it may once have been on, so the team page is checked
+    // once for its look, and nothing is written there.
+    expect(teamWrites(calls)).toEqual([])
+    expect(calls.filter(c => c.tool === 'db_get' && c.args.slug === TEAM_ID).map(c => c.args.path)).toEqual([
+      'people/u_me/projects/chan_A1',
+      'people/u_me/brands/chan_A1',
+    ])
+    await $.tool.call(card('Job\n\n✓ One'))
+    await settle()
+    expect(calls.filter(c => c.args.slug === TEAM_ID)).toHaveLength(3)
   },
 )
 
@@ -2460,7 +2475,7 @@ test('TASK_PROGRESS_TEAM_PAGE sets the team page when the option is empty', { op
   await $.prompt.submit({ text: wake('chan_A1'), wait: true, origin: { kind: 'projects-relay' } })
   await $.tool.call(card('Job\n\n✱ One'))
   await settle()
-  expect(teamWrites(calls).map(w => w.path)).toEqual(['people/u_me', 'people/u_me/progress/sess_1'])
+  expect(teamWrites(calls).map(w => w.path)).toEqual(['people/u_me', 'people/u_me/progress/sess_1', 'people/u_me/projects/chan_A1'])
 })
 
 test(
@@ -2480,19 +2495,21 @@ test(
     t += 30 * 1000
     await $.tool.call(card('Job\n\n✱ One\n○ Two'))
     await settle()
-    expect(teamWrites(calls).map(w => `${w.op} ${w.path}`)).toEqual(['set people/u_me', 'set people/u_me/progress/sess_1', 'set people/u_me/progress/sess_1'])
+    expect(teamWrites(calls).map(w => `${w.op} ${w.path}`)).toEqual(['set people/u_me', 'set people/u_me/progress/sess_1', 'set people/u_me/projects/chan_A1', 'set people/u_me/progress/sess_1'])
     t += 60 * 1000
     await $.tool.call(card('Job\n\n✓ One\n○ Two'))
     await settle()
     const team = teamWrites(calls)
-    expect(team.map(w => `${w.op} ${w.path}`).slice(3)).toEqual(['delete people/u_me/progress/sess_1'])
-    expect(team[3]!.ifVersion).toBe(2)
+    // The project's picks go too.
+    expect(team.map(w => `${w.op} ${w.path}`).slice(4)).toEqual(['delete people/u_me/progress/sess_1', 'delete people/u_me/projects/chan_A1'])
+    expect(team[4]!.ifVersion).toBe(2)
+    expect(docs.has(`${TEAM_ID} people/u_me/projects/chan_A1`)).toBe(false)
     expect(docs.has(`${TEAM_ID} people/u_me/progress/sess_1`)).toBe(false)
     // Off, later updates leave the team page alone.
     t += 60 * 1000
     await $.tool.call(card('Job\n\n✓ One\n✓ Two'))
     await settle()
-    expect(teamWrites(calls)).toHaveLength(4)
+    expect(teamWrites(calls)).toHaveLength(6)
   },
 )
 
@@ -2530,10 +2547,11 @@ test('a wait reaches the team page too, once its thread has written there', { op
   expect(team.map(w => `${w.op} ${w.path}`)).toEqual([
     'set people/u_me',
     'set people/u_me/progress/sess_1',
+    'set people/u_me/projects/chan_A1',
     'update people/u_me/progress/sess_1',
   ])
-  expect(team[2]!.data).toMatchObject({ waiting: { kind: 'decision', text: 'Which layout?' } })
-  expect(team[2]!.ifVersion).toBe(1)
+  expect(team[3]!.data).toMatchObject({ waiting: { kind: 'decision', text: 'Which layout?' } })
+  expect(team[3]!.ifVersion).toBe(1)
 })
 
 test(
@@ -2581,3 +2599,251 @@ test(
     expect(docs.get(`${TEAM_ID} people/u_me/progress/sess_1`)?.version).toBe(5)
   },
 )
+
+test(
+  "a project's picks and repo logo and color reach the team page, again when they change",
+  { options: { livePage: PAGE_ID, teamPage: TEAM_ID } },
+  async ($, on) => {
+    const calls: McpCall[] = []
+    let t = 1_800_000_000_000
+    engine(on, [], [], false, () => t)
+    const docs = twoPages(on, calls, {
+      'projects/chan_A1': { team: true, icon: '🛒' },
+      'brands/chan_A1': { logo: 'data:image/png;base64,AAAA', color: '#2f6fe4', from: 'shop', score: 3, updatedAt: '2026-12-16T00:00:00.000Z' },
+    })
+    await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+    await $.prompt.submit({ text: wake('chan_A1'), wait: true, origin: { kind: 'projects-relay' } })
+    await $.tool.call(card('Job\n\n✱ One'))
+    await settle()
+    const looks = () => teamWrites(calls).filter(w => /\/(projects|brands)\//.test(String(w.path)))
+    // The brand goes without the repo it came from or its strength.
+    expect(looks().map(w => [w.path, w.data])).toEqual([
+      ['people/u_me/projects/chan_A1', { team: true, icon: '🛒' }],
+      ['people/u_me/brands/chan_A1', { logo: 'data:image/png;base64,AAAA', color: '#2f6fe4', updatedAt: '2026-12-16T00:00:00.000Z' }],
+    ])
+    // Within the minute the look isn't written again.
+    await $.tool.call(card('Job\n\n✱ One\n○ Two'))
+    await settle()
+    expect(looks()).toHaveLength(2)
+    // A new pick on the own page reaches the team page once a minute has
+    // passed; the look is written again then, in case it was taken back.
+    docs.set(`${PAGE_ID} projects/chan_A1`, { version: 2, data: { team: true, icon: '📦' } })
+    t += 61 * 1000
+    await $.tool.call(card('Job\n\n✓ One'))
+    await settle()
+    expect(looks().map(w => w.path).slice(2)).toEqual(['people/u_me/projects/chan_A1', 'people/u_me/brands/chan_A1'])
+    expect(looks()[2]!.data).toEqual({ team: true, icon: '📦' })
+    expect(looks()[2]!.ifVersion).toBe(1)
+    // A repo brand turned off on the own page is taken back.
+    docs.set(`${PAGE_ID} projects/chan_A1`, { version: 3, data: { team: true, icon: '📦', repo: 'off' } })
+    t += 61 * 1000
+    await $.tool.call(card('Job\n\n✓ One\n○ Two'))
+    await settle()
+    expect(docs.has(`${TEAM_ID} people/u_me/brands/chan_A1`)).toBe(false)
+  },
+)
+
+test(
+  "a project's logo removed from the own page is taken back from the team page",
+  { options: { livePage: PAGE_ID, teamPage: TEAM_ID } },
+  async ($, on) => {
+    const calls: McpCall[] = []
+    let t = 1_800_000_000_000
+    engine(on, [], [], false, () => t)
+    const docs = twoPages(on, calls, {
+      'projects/chan_A1': { team: true },
+      'brands/chan_A1': { color: '#2f6fe4', updatedAt: '2026-12-16T00:00:00.000Z' },
+    })
+    await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+    await $.prompt.submit({ text: wake('chan_A1'), wait: true, origin: { kind: 'projects-relay' } })
+    await $.tool.call(card('Job\n\n✱ One'))
+    await settle()
+    expect(docs.has(`${TEAM_ID} people/u_me/brands/chan_A1`)).toBe(true)
+    docs.delete(`${PAGE_ID} brands/chan_A1`)
+    t += 61 * 1000
+    await $.tool.call(card('Job\n\n✓ One'))
+    await settle()
+    expect(docs.has(`${TEAM_ID} people/u_me/brands/chan_A1`)).toBe(false)
+    expect(docs.has(`${TEAM_ID} people/u_me/projects/chan_A1`)).toBe(true)
+  },
+)
+
+test(
+  "a project never switched on, with picks of its own, leaves the team page alone",
+  { options: { livePage: PAGE_ID, teamPage: TEAM_ID } },
+  async ($, on) => {
+    const calls: McpCall[] = []
+    engine(on)
+    twoPages(on, calls, { 'projects/chan_A1': { icon: '🛒' } })
+    await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+    await $.prompt.submit({ text: wake('chan_A1'), wait: true, origin: { kind: 'projects-relay' } })
+    await $.tool.call(card('Job\n\n✱ One'))
+    await settle()
+    expect(calls.filter(c => c.args.slug === TEAM_ID)).toEqual([])
+  },
+)
+
+test(
+  "a repo logo an earlier run copied is taken back when the own page has none",
+  { options: { livePage: PAGE_ID, teamPage: TEAM_ID } },
+  async ($, on) => {
+    const calls: McpCall[] = []
+    engine(on)
+    const docs = twoPages(on, calls, { 'projects/chan_A1': { team: true, repo: 'off' } })
+    docs.set(`${TEAM_ID} people/u_me/brands/chan_A1`, { version: 1, data: { color: '#2f6fe4' } })
+    await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+    await $.prompt.submit({ text: wake('chan_A1'), wait: true, origin: { kind: 'projects-relay' } })
+    await $.tool.call(card('Job\n\n✱ One'))
+    await settle()
+    expect(docs.has(`${TEAM_ID} people/u_me/brands/chan_A1`)).toBe(false)
+    // The own page's brand isn't read while it stays home.
+    expect(calls.filter(c => c.tool === 'db_get' && c.args.slug === PAGE_ID).map(c => c.args.path)).not.toContain('brands/chan_A1')
+    // Checked once a run.
+    const checks = () => calls.filter(c => c.args.slug === TEAM_ID && c.args.path === 'people/u_me/brands/chan_A1').length
+    const before = checks()
+    await $.tool.call(card('Job\n\n✓ One'))
+    await settle()
+    expect(checks()).toBe(before)
+  },
+)
+
+test(
+  "a failed read of the own page's logo leaves the team page's copy as it is",
+  { options: { livePage: PAGE_ID, teamPage: TEAM_ID } },
+  async ($, on) => {
+    const calls: McpCall[] = []
+    engine(on)
+    on('mcp.call', { tool: 'db_get' }, (_, e, next) =>
+      e.args.path === 'brands/chan_A1'
+        ? { value: { content: [{ type: 'text', text: 'Server error' }], isError: true } }
+        : next(e),
+    )
+    const docs = twoPages(on, calls, { 'projects/chan_A1': { team: true } })
+    docs.set(`${TEAM_ID} people/u_me/brands/chan_A1`, { version: 1, data: { color: '#2f6fe4' } })
+    await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+    await $.prompt.submit({ text: wake('chan_A1'), wait: true, origin: { kind: 'projects-relay' } })
+    await $.tool.call(card('Job\n\n✱ One'))
+    await settle()
+    expect([...docs.keys()].filter(k => k.startsWith(TEAM_ID)).map(k => k.slice(TEAM_ID.length + 1)).sort()).toEqual([
+      'people/u_me',
+      'people/u_me/brands/chan_A1',
+      'people/u_me/progress/sess_1',
+      'people/u_me/projects/chan_A1',
+    ])
+  },
+)
+
+test(
+  'a pick changed while a thread waits reaches the team page with the wait',
+  { options: { livePage: PAGE_ID, teamPage: TEAM_ID } },
+  async ($, on) => {
+    const calls: McpCall[] = []
+    let t = 1_800_000_000_000
+    engine(on, [], [], false, () => t)
+    const docs = twoPages(on, calls, { 'projects/chan_A1': { team: true, icon: '🛒' } })
+    await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+    await $.prompt.submit({ text: personWake, wait: true, origin: { kind: 'projects-relay' } })
+    await $.tool.call(card('Job\n\n✱ One'))
+    await settle()
+    docs.set(`${PAGE_ID} projects/chan_A1`, { version: 2, data: { team: true, icon: '📦' } })
+    t += 61 * 1000
+    await $.tool.call({ tool: DECIDE, question: 'Which layout?', options: [], recommended: 0 } as never)
+    await settle()
+    expect(docs.get(`${TEAM_ID} people/u_me/projects/chan_A1`)?.data).toEqual({ team: true, icon: '📦' })
+  },
+)
+
+// ---- when the pane opens -----------------------------------------------------
+
+test('the pane opens at the first task, not when the session starts', async ($, on) => {
+  const opened: string[] = []
+  engine(on, [], [], false, undefined, opened)
+  on('session.surfaces', () => ({ value: ['desktop'] }))
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await $.prompt.submit({ text: 'hello', wait: true, origin: { kind: 'composer' } })
+  await settle()
+  expect(opened).toEqual([])
+  await $.tool.call({ tool: 'TaskCreate', subject: 'One', description: '' } as never)
+  expect(opened).toHaveLength(1)
+  await $.tool.call({ tool: 'TaskCreate', subject: 'Two', description: '' } as never)
+  expect(opened).toHaveLength(1)
+})
+
+test('in the terminal alone the pane opens at the start, as before', async ($, on) => {
+  const opened: string[] = []
+  engine(on, [], [], false, undefined, opened)
+  on('session.surfaces', () => ({ value: ['terminal'] }))
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await settle()
+  expect(opened).toHaveLength(1)
+  await $.tool.call({ tool: 'TaskCreate', subject: 'One', description: '' } as never)
+  expect(opened).toHaveLength(1)
+})
+
+test('the pane opens at the first checklist step too', async ($, on) => {
+  const opened: string[] = []
+  engine(on, [], [], false, undefined, opened)
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  expect(opened).toEqual([])
+  await $.tool.call(card('Job\n\n✱ One'))
+  expect(opened).toHaveLength(1)
+})
+
+test('with autoOpen off the pane waits for the command', { options: { autoOpen: false } }, async ($, on) => {
+  const opened: string[] = []
+  engine(on, [], [], false, undefined, opened)
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await $.tool.call({ tool: 'TaskCreate', subject: 'One', description: '' } as never)
+  expect(opened).toEqual([])
+})
+
+test('the pane opens for a row a TaskUpdate makes, once a run, and a closed pane stays closed', async ($, on) => {
+  const opened: string[] = []
+  engine(on, [], [], false, undefined, opened)
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await $.tool.call({ tool: 'TaskUpdate', taskId: '3', status: 'in_progress' } as never)
+  expect(opened).toHaveLength(1)
+  await $.command.run({ command: 'task-progress', args: 'close' } as never)
+  await $.tool.call({ tool: 'TaskCreate', subject: 'One', description: '' } as never)
+  expect(opened).toHaveLength(1)
+})
+
+test('a pane the person closed before the first task stays closed', async ($, on) => {
+  const opened: string[] = []
+  engine(on, [], [], false, undefined, opened)
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await $.command.run({ command: 'task-progress', args: 'open' } as never)
+  await $.command.run({ command: 'task-progress', args: 'close' } as never)
+  await $.tool.call({ tool: 'TaskCreate', subject: 'One', description: '' } as never)
+  expect(opened).toHaveLength(1)
+})
+
+test('a switched-off project is cleaned from each team page the run is pointed at', { options: { livePage: PAGE_ID } }, async ($, on) => {
+  const calls: McpCall[] = []
+  const OTHER = '8b2d3c4e-5f6a-4b7c-9d8e-0f1a2b3c4d5e'
+  let teamPage = TEAM_ID
+  let t = 1_800_000_000_000
+  engine(on, [], [], false, () => t)
+  on('mcp.call', { tool: 'db_whoami' }, (_, e, next) =>
+    e.args.slug === OTHER ? { value: { content: [{ type: 'text', text: '{"id":"u_me"}' }], isError: false } } : next(e),
+  )
+  on('mcp.call', { tool: 'db_get' }, (_, e, next) => {
+    if (e.args.slug !== OTHER) return next(e)
+    calls.push({ server: e.server, tool: e.tool, args: e.args })
+    return { value: { content: [{ type: 'text', text: '{"exists":false}' }], isError: false } }
+  })
+  twoPages(on, calls, { 'projects/chan_A1': { team: false } })
+  on('env.get', (_, e) => ({ value: e.name === 'TASK_PROGRESS_TEAM_PAGE' ? teamPage : undefined }))
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await $.prompt.submit({ text: wake('chan_A1'), wait: true, origin: { kind: 'projects-relay' } })
+  await $.tool.call(card('Job\n\n✱ One'))
+  await settle()
+  teamPage = OTHER
+  t += 61 * 1000
+  await $.tool.call(card('Job\n\n✓ One'))
+  await settle()
+  expect(calls.filter(c => c.tool === 'db_get' && c.args.slug === OTHER).map(c => c.args.path)).toEqual([
+    'people/u_me/projects/chan_A1',
+    'people/u_me/brands/chan_A1',
+  ])
+})

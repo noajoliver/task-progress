@@ -1182,11 +1182,27 @@ export type TeamState = {
   cache: PageCache
   member?: { slug: string; id: string }
   listed: Set<string>
-  switches: Map<string, { at: number; on: boolean }>
+  switches: Map<string, { at: number; on: boolean; looks: Looks }>
   wrote: Set<string>
+  copied: Map<string, string>
+  shared: Set<string>
+  cleaned: Map<string, boolean>
 }
 
-export const newTeamState = (): TeamState => ({ cache: {}, listed: new Set(), switches: new Map(), wrote: new Set() })
+export const newTeamState = (): TeamState => ({
+  cache: {},
+  listed: new Set(),
+  switches: new Map(),
+  wrote: new Set(),
+  copied: new Map(),
+  shared: new Set(),
+  cleaned: new Map(),
+})
+
+// A project's look on the thread's own page, as the team page takes it: its
+// picks (projects/<id>) whole, and its repo brand's logo and color only (not
+// which repo they came from, nor how strong the find was).
+type Looks = { projects?: Record<string, unknown>; brands?: Record<string, unknown>; unread?: true }
 
 // A switch is read again once this old, so turning it on or off takes effect
 // within a minute.
@@ -1221,8 +1237,8 @@ const storedDoc = (text: string): Record<string, unknown> | undefined => {
 }
 
 // Whether a project is switched onto the team page, read from the thread's
-// own page. No own page, or a project never switched on, is off. A read that
-// fails keeps the last answer.
+// own page, with the project's look there. No own page, or a project never
+// switched on, is off. A read that fails keeps the last answer.
 async function teamSwitch(
   $: PageDollar,
   option: string,
@@ -1230,20 +1246,42 @@ async function teamSwitch(
   personal: PageCache,
   team: TeamState,
   now: number,
-): Promise<boolean> {
+): Promise<{ on: boolean; looks: Looks }> {
   const was = team.switches.get(project)
-  if (was !== undefined && now - was.at < SWITCH_TTL) return was.on
+  const last = { on: was?.on ?? false, looks: was?.looks ?? {} }
+  if (was !== undefined && now - was.at < SWITCH_TTL) return last
   const link = await pageLinkOf($, option, project)
   let on = false
+  const looks: Looks = {}
   if (link !== '') {
     const at = await pageAt($, link, personal)
-    if (typeof at === 'string') return was?.on ?? false
+    if (typeof at === 'string') return last
     const got = await $.mcp.call(at.server, 'db_get', { slug: at.page.slug, path: `projects/${project}` })
-    if (got.isError) return was?.on ?? false
-    on = storedDoc(textOf(got))?.team === true
+    if (got.isError) return last
+    looks.projects = storedDoc(textOf(got))
+    on = looks.projects?.team === true
+    // What this run copied is written again after each read, in case it was
+    // taken from the team page meanwhile (by another thread's switch-off); a
+    // take-back that failed is tried again.
+    for (const [key, text] of [...team.copied])
+      if (text !== '' && (key.endsWith(`/projects/${project}`) || key.endsWith(`/brands/${project}`))) team.copied.delete(key)
+    for (const [key, done] of [...team.cleaned]) if (!done && key.endsWith(` ${project}`)) team.cleaned.delete(key)
+    // A repo brand its person turned off ("Use my picks instead") stays home.
+    if (on && looks.projects?.repo !== 'off') {
+      const brand = await $.mcp.call(at.server, 'db_get', { slug: at.page.slug, path: brandDocPath(project) })
+      // A read that fails keeps the last brand, or, with none, leaves the
+      // team page's copy as it is this time.
+      if (brand.isError && was?.looks.brands === undefined) looks.unread = true
+      const stored = brand.isError ? was?.looks.brands : storedDoc(textOf(brand))
+      const { logo, color, updatedAt } = stored ?? {}
+      const kept = Object.fromEntries(
+        Object.entries({ logo, color, updatedAt }).filter(([, v]) => typeof v === 'string'),
+      )
+      if (Object.keys(kept).length > 0) looks.brands = kept
+    }
   }
-  team.switches.set(project, { at: now, on })
-  return on
+  team.switches.set(project, { at: now, on, looks })
+  return { on, looks }
 }
 
 // Whether a document is no longer on a page (cleared there).
@@ -1267,8 +1305,16 @@ async function writeTeam(
   const link = await teamSettingOf($, teamOption)
   if (link === '' || project === undefined) return 'off'
   const now = await $.clock.now()
-  const on = await teamSwitch($, option, project, personal, team, now)
-  if (!on && team.wrote.size === 0) return 'off'
+  const { on, looks } = await teamSwitch($, option, project, personal, team, now)
+  // A project switched off that was on (this run copied its look, or its
+  // picks say it was switched off) has its look taken back once a run;
+  // nothing else to do when this run wrote nothing there.
+  const wasOn = team.shared.has(project) || looks.projects?.team === false
+  // Kept per team page, should the setting change during a run.
+  const cleanKey = `${link} ${project}`
+  if (!on && team.wrote.size === 0 && (!wasOn || team.cleaned.has(cleanKey))) return 'off'
+  // Tried, at most once a switch read, until it succeeds.
+  if (!on && wasOn && !team.cleaned.has(cleanKey)) team.cleaned.set(cleanKey, false)
   const at = await pageAt($, link, team.cache)
   if (typeof at === 'string') return at
   if (team.member?.slug !== at.page.slug) {
@@ -1279,21 +1325,36 @@ async function writeTeam(
   }
   const path = `people/${team.member.id}/${pageDocPath(await $.session.id())}`
   if (!on) {
-    if (!team.wrote.has(path)) return 'off'
-    const gone = await writeAt($, link, { op: 'delete' }, team.cache, path)
-    if (gone.startsWith('written') || (await clearedAt($, at, path))) {
-      team.wrote.delete(path)
-      return `gone: ${path}`
+    let outcome = 'off'
+    if (team.wrote.has(path)) {
+      const gone = await writeAt($, link, { op: 'delete' }, team.cache, path)
+      if (gone.startsWith('written') || (await clearedAt($, at, path))) {
+        team.wrote.delete(path)
+        outcome = `gone: ${path}`
+      } else outcome = gone
     }
-    return gone
+    // The project's look, from this run or an earlier one.
+    if (wasOn && team.cleaned.get(cleanKey) !== true) {
+      const gone = await syncLooks($, at, link, team, team.member.id, project, {})
+      if (gone.startsWith('failed')) return outcome.startsWith('failed') ? outcome : gone
+      team.cleaned.set(cleanKey, true)
+      team.shared.delete(project)
+    }
+    return outcome
   }
+  team.cleaned.delete(cleanKey)
   // A wait changes the document already there, if there is one: an update
   // refused because it is gone (cleared on the page) is no failure, and never
   // brings the card back.
   if (change.op === 'update') {
     const wrote = await writeAt($, link, change, team.cache, path)
-    if (wrote.startsWith('written')) team.wrote.add(path)
-    else if (await clearedAt($, at, path)) {
+    if (wrote.startsWith('written')) {
+      team.wrote.add(path)
+      // A pick changed while the thread waits reaches the team page too.
+      const synced = await syncLooks($, at, link, team, team.member.id, project, looks)
+      return synced.startsWith('failed') ? synced : wrote
+    }
+    if (await clearedAt($, at, path)) {
       team.wrote.delete(path)
       return `kept: ${path} was cleared`
     }
@@ -1312,8 +1373,58 @@ async function writeTeam(
     team.listed.add(at.page.slug)
   }
   const wrote = await writeAt($, link, change, team.cache, path)
-  if (wrote.startsWith('written')) team.wrote.add(path)
-  return wrote
+  if (!wrote.startsWith('written')) return wrote
+  team.wrote.add(path)
+  // The project's look goes with it.
+  const synced = await syncLooks($, at, link, team, team.member.id, project, looks)
+  return synced.startsWith('failed') ? synced : wrote
+}
+
+// Makes a project's look on the team page what it is on the own page: each
+// document there written where it changed, and taken back where the own page
+// has none (or it stays home). What the team page holds is kept per run, a
+// document's text or '' for none, so each is written or checked once until
+// the switch is read again.
+async function syncLooks(
+  $: PageDollar,
+  at: { server: string; page: { slug: string } },
+  link: string,
+  team: TeamState,
+  member: string,
+  project: string,
+  looks: Looks,
+): Promise<string> {
+  for (const kind of ['projects', 'brands'] as const) {
+    if (kind === 'brands' && looks.unread === true) continue
+    const doc = looks[kind]
+    const path = `people/${member}/${kind}/${project}`
+    const key = `${at.page.slug} ${path}`
+    const text = doc === undefined ? '' : JSON.stringify(doc)
+    if (team.copied.get(key) === text) continue
+    const done =
+      doc === undefined
+        ? await takeBack($, at, link, team.cache, path)
+        : await writeAt($, link, { op: 'set', data: doc }, team.cache, path)
+    if (done.startsWith('failed') || done.startsWith('kept')) return done
+    team.copied.set(key, text)
+    if (doc !== undefined) team.shared.add(project)
+  }
+  return 'written'
+}
+
+// Deletes a document from a page where it is there; answers how it went.
+async function takeBack(
+  $: PageDollar,
+  at: { server: string; page: { slug: string } },
+  link: string,
+  cache: PageCache,
+  path: string,
+): Promise<string> {
+  const got = await $.mcp.call(at.server, 'db_get', { slug: at.page.slug, path })
+  if (got.isError) return `failed: db_get on ${at.server} refused: ${textOf(got).slice(0, 200)}`
+  if (/"exists"\s*:\s*false/.test(textOf(got))) return `gone: ${path}`
+  const gone = await writeAt($, link, { op: 'delete' }, cache, path)
+  return gone.startsWith('written') || (await clearedAt($, at, path)) ? `gone: ${path}` : gone
 }
 
 // ---- a project's own logo and color ------------------------------------------
@@ -1726,7 +1837,7 @@ const brandDocPath = (project: string): string => `brands/${project}`
 // A change is an update, which the artifacts server refuses where the document
 // is gone (cleared from the page): a wait never brings a cleared card back.
 type PageChange =
-  | { op: 'set'; data: PageDoc | (Brand & { updatedAt: string }) | { updatedAt: string } }
+  | { op: 'set'; data: PageDoc | (Brand & { updatedAt: string }) | { updatedAt: string } | Record<string, unknown> }
   | { op: 'update'; data: Record<string, unknown> }
   | { op: 'delete' }
 
@@ -2027,10 +2138,41 @@ const USAGE = 'Usage: /task-progress [open | close | clear]'
 
 // ---- the mod ---------------------------------------------------------------
 
+// The pane opens the first time its session has something to show (a task, a
+// checklist step or a subagent), so a session that plans nothing, such as a
+// project's coordinator, gets no empty pane. It opens by itself once a run,
+// as it did at the start (which a /clear doesn't run again), so a pane the
+// person closed stays closed.
+type PaneState = { auto: boolean; opened: boolean }
+
+async function openOnWork(
+  $: Pick<EngineInterface, 'ui' | 'state'>,
+  pane: PaneState,
+  now?: Model,
+): Promise<void> {
+  if (!pane.auto || pane.opened) return
+  const m = now ?? (await read($, model))
+  if (m.tasks.length === 0 && m.agents.length === 0) return
+  pane.opened = true
+  await $.ui.open({ id: PANE, title: TITLE }).catch(() => undefined)
+}
+
+// Every change to the tree goes through here, so whatever first gives a
+// session something to show opens its pane.
+async function updateModel(
+  $: Pick<EngineInterface, 'ui' | 'state' | 'session'>,
+  pane: PaneState,
+  fn: (m: Model) => Model,
+): Promise<void> {
+  const m = await update($, model, fn)
+  await openOnWork($, pane, m).catch(() => undefined)
+}
+
 export const register: Register = (on, options) => {
   const flag = (name: string, fallback: boolean): boolean =>
     typeof options[name] === 'boolean' ? (options[name] as boolean) : fallback
   const autoOpen = flag('autoOpen', true)
+  const pane: PaneState = { auto: autoOpen, opened: false }
   const nudge = flag('nudge', true)
   const band = flag('band', true)
   const activity = flag('activity', true)
@@ -2160,7 +2302,16 @@ export const register: Register = (on, options) => {
       name: 'task-progress',
       description: 'Open the Progress pane; "clear" forgets the tree, "close" closes the pane',
     })
-    if (autoOpen) void $.ui.open({ id: PANE, title: TITLE })
+    // In the terminal alone the pane opens at the start, as it always has: it
+    // waits there for a wide enough window, and no project chat runs there.
+    // Elsewhere, and on a reload with work already kept, at its first work.
+    void (async () => {
+      const surfaces = await $.session.surfaces().catch(() => [] as readonly string[])
+      if (pane.auto && surfaces.length > 0 && surfaces.every(x => x === 'terminal')) {
+        pane.opened = true
+        await $.ui.open({ id: PANE, title: TITLE })
+      } else await openOnWork($, pane)
+    })().catch(() => undefined)
 
     return next(e)
   })
@@ -2172,6 +2323,8 @@ export const register: Register = (on, options) => {
       await update($, confirmClear, () => false)
       return { text: 'Task progress cleared.' }
     }
+    // A pane the person opened or closed is theirs: it no longer opens by itself.
+    if (arg === 'close' || arg === '' || arg === 'open') pane.opened = true
     if (arg === 'close') {
       await $.ui.close({ id: PANE })
       return { text: 'Progress pane closed.' }
@@ -2325,7 +2478,7 @@ export const register: Register = (on, options) => {
     const ran = await next(rewritten)
     if (ran.deny !== undefined || ran.isError === true) return ran
     try {
-      await update($, model, m => applyChecklist(m, applied.state, loop, list, now).m)
+      await updateModel($, pane, m => applyChecklist(m, applied.state, loop, list, now).m)
       await update($, checklist, s => ({ ...s, [loop]: applied.state }))
     } catch {
       // The card went out; the mirror catches up at the next update.
@@ -2464,7 +2617,7 @@ export const register: Register = (on, options) => {
       weight: weightOf(meta),
       createdAt: now,
     }
-    await update($, model, m => upsertTask(m, node))
+    await updateModel($, pane, m => upsertTask(m, node))
 
     return ran
   }).catch(($, e, next) => next(e))
@@ -2481,7 +2634,7 @@ export const register: Register = (on, options) => {
       status: statusOf(e.status),
       meta: metaOf(e),
     }
-    await update($, model, m => applyUpdate(m, e.taskId, loop, change, now))
+    await updateModel($, pane, m => applyUpdate(m, e.taskId, loop, change, now))
 
     return ran
   }).catch(($, e, next) => next(e))
@@ -2491,7 +2644,7 @@ export const register: Register = (on, options) => {
     if (e.tool !== 'TodoWrite' || ran.deny !== undefined) return ran
     const loop = e.agentId ?? MAIN
     const now = await $.clock.now()
-    await update($, model, m => applyTodos(m, loop, e.todos, now))
+    await updateModel($, pane, m => applyTodos(m, loop, e.todos, now))
 
     return ran
   }).catch(($, e, next) => next(e))
@@ -2502,7 +2655,7 @@ export const register: Register = (on, options) => {
     const id = ran.agentId
     const spawner = e.parentAgentId ?? MAIN
     const now = await $.clock.now()
-    await update($, model, m =>
+    await updateModel($, pane, m =>
       upsertAgent(m, {
         id,
         description: e.description || e.subagentType,
@@ -2521,7 +2674,7 @@ export const register: Register = (on, options) => {
     const now = await $.clock.now()
     // An agent spawned before the mod loaded is first seen here: keep it, so the
     // row its tasks made stops spinning.
-    await update($, model, m =>
+    await updateModel($, pane, m =>
       m.agents.some(a => a.id === e.agentId)
         ? {
             ...m,

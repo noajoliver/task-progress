@@ -1,7 +1,7 @@
 {
   "name": "task-progress",
   "displayName": "Task Progress",
-  "version": "1.1.0",
+  "version": "1.1.2",
   "description": "A pane of nested progress bars: the thread's tasks, their subtasks, and the subagents working on them.",
   "author": {
     "name": "noajoliver",
@@ -13,10 +13,10 @@
   "types": "./types/index.d.ts",
   "userConfig": {
     "autoOpen": {
-      "title": "Open the pane at start",
+      "title": "Open the pane at the first task",
       "type": "boolean",
       "default": true,
-      "description": "Open the Progress pane when a session starts"
+      "description": "Open the Progress pane the first time a session has a task, checklist step or subagent"
     },
     "nudge": {
       "title": "Coach Claude to plan with tasks",
