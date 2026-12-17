@@ -1317,10 +1317,12 @@ async function memberOn(
 export type OwnPage = { page?: string; stored: boolean; declined: boolean; member: string; slug: string }
 const OWN_PAGE_LINK = /^(https:\/\/claude\.ai\/artifact\/[A-Za-z0-9_-]{8,64}|[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12})$/
 const ownPageDoc = (member: string): string => `people/${member}/own/page`
-// A failed lookup is tried again after 10 s; a write waits for one no more
-// than 3 s, so the checklist call's own wait (PAGE_WAIT) is left for the write.
+// A failed lookup is tried again after 10 s. A queued write waits for a slow
+// one up to 30 s, so it still lands once the page is found (the checklist call
+// itself waits no more than PAGE_WAIT, as for any slow write); only a lookup
+// that hangs past that lets the writes behind it go on without the page.
 const OWN_RETRY = 10 * 1000
-const OWN_WAIT = 3 * 1000
+const OWN_WAIT = 30 * 1000
 
 async function ownPageViaTeam(
   $: PageDollar & Pick<EngineInterface, 'clock'>,
@@ -1329,7 +1331,7 @@ async function ownPageViaTeam(
 ): Promise<OwnPage | undefined> {
   // Callers at once (the page's queue and the team's) share one lookup,
   // started before anything is awaited; one that hangs gives up after
-  // PAGE_WAIT, so writes queued behind it go on.
+  // OWN_WAIT, so writes queued behind it go on.
   if (team.ownBusy !== undefined) return team.ownBusy
   const busy = (async () => {
     const now = await $.clock.now()
