@@ -2895,6 +2895,9 @@ test("a project thread with a team page and no page of its person's own offers t
   engine(on)
   twoPages(on, calls)
   await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  // The first request starts the lookup; the offer rides on the next.
+  expect((await $.prompt.compose({ ...COMPOSE, tools: [CHECKLIST] })).sections.map(x => x.id)).not.toContain('task-progress:own-page')
+  await settle()
   const sections = await $.prompt.compose({ ...COMPOSE, tools: [CHECKLIST] })
   const offer = sections.sections.find(x => x.id === 'task-progress:own-page')
   expect(offer?.text).toContain('Make your own progress page?')

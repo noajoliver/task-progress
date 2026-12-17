@@ -1313,8 +1313,9 @@ async function memberOn(
 // person's own (db_whoami there answers "owner"), so nobody else with a hand
 // on the team page can point their threads elsewhere. Asked once a minute
 // until found, a failure too; undefined where the team page can't say.
-export type OwnPage = { page?: string; declined: boolean; member: string; slug: string }
-const OWN_PAGE_LINK = /^(https:\/\/claude\.ai\/artifact\/[A-Za-z0-9_-]{8,64}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/
+// `stored` says a link is there, confirmed or not: a thread offers no page then.
+export type OwnPage = { page?: string; stored: boolean; declined: boolean; member: string; slug: string }
+const OWN_PAGE_LINK = /^(https:\/\/claude\.ai\/artifact\/[A-Za-z0-9_-]{8,64}|[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12})$/
 const ownPageDoc = (member: string): string => `people/${member}/own/page`
 
 async function ownPageViaTeam(
@@ -1322,15 +1323,24 @@ async function ownPageViaTeam(
   teamOption: string,
   team: TeamState,
 ): Promise<OwnPage | undefined> {
-  // Callers at once (the page's queue and the team's) share one lookup.
+  // Callers at once (the page's queue and the team's) share one lookup,
+  // started before anything is awaited; one that hangs gives up after
+  // PAGE_WAIT, so writes queued behind it go on.
   if (team.ownBusy !== undefined) return team.ownBusy
-  const now = await $.clock.now()
-  const was = team.own
-  if (was !== undefined && (was.found?.page !== undefined || now - was.at < SWITCH_TTL)) return was.found
-  team.ownBusy = lookOwnPage($, teamOption, team, now).finally(() => {
+  const busy = (async () => {
+    const now = await $.clock.now()
+    const was = team.own
+    if (was !== undefined && (was.found?.page !== undefined || now - was.at < SWITCH_TTL)) return was.found
+    const late = $.clock.sleep(PAGE_WAIT).then(
+      () => was?.found,
+      () => new Promise<OwnPage | undefined>(() => {}),
+    )
+    return Promise.race([lookOwnPage($, teamOption, team, now), late])
+  })().finally(() => {
     team.ownBusy = undefined
   })
-  return team.ownBusy
+  team.ownBusy = busy
+  return busy
 }
 
 async function lookOwnPage(
@@ -1350,7 +1360,8 @@ async function lookOwnPage(
   const got = await $.mcp.call(at.server, 'db_get', { slug: at.page.slug, path: ownPageDoc(team.member.id) })
   if (got.isError) return was?.found
   const doc = storedDoc(textOf(got))
-  const named = typeof doc?.page === 'string' && OWN_PAGE_LINK.test(doc.page.trim()) ? doc.page.trim() : undefined
+  const raw = typeof doc?.page === 'string' ? pageSlug(doc.page) : ''
+  const named = OWN_PAGE_LINK.test(raw) ? raw : undefined
   let page: string | undefined
   if (named !== undefined) {
     const theirs = await pageAt($, named, {})
@@ -1359,7 +1370,7 @@ async function lookOwnPage(
       if (!who.isError && /"role"\s*:\s*"owner"/.test(textOf(who))) page = named
     }
   }
-  const found: OwnPage = { page, declined: doc?.noPage === true, member: team.member.id, slug: at.page.slug }
+  const found: OwnPage = { page, stored: raw !== '', declined: doc?.noPage === true, member: team.member.id, slug: at.page.slug }
   team.own = { at: now, found }
   return found
 }
@@ -2460,8 +2471,10 @@ export const register: Register = (on, options) => {
       // A project thread whose person has a team page but no page of their own
       // offers to make one.
       if (tool === KNOWN_CHECKLIST_TOOL && !e.traits.includes('lean') && !e.traits.includes('teammate') && (await pageSettingOf($, livePageSetting)) === '') {
-        const own = await ownPageViaTeam($, teamPageOption, team).catch(() => undefined)
-        if (own !== undefined && own.page === undefined && !own.declined)
+        // The lookup runs behind the request; the offer goes on once it has answered.
+        void ownPageViaTeam($, teamPageOption, team).catch(() => undefined)
+        const own = team.own?.found
+        if (own !== undefined && !own.stored && !own.declined)
           added.push({ id: 'task-progress:own-page', text: ownPageOffer(own, tool), scope: 'session' })
       }
       return added.length === 0 ? { sections } : { sections: [...sections, ...added] }
