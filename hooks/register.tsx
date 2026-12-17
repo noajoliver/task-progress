@@ -1317,6 +1317,10 @@ async function memberOn(
 export type OwnPage = { page?: string; stored: boolean; declined: boolean; member: string; slug: string }
 const OWN_PAGE_LINK = /^(https:\/\/claude\.ai\/artifact\/[A-Za-z0-9_-]{8,64}|[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12})$/
 const ownPageDoc = (member: string): string => `people/${member}/own/page`
+// A failed lookup is tried again after 10 s; a write waits for one no more
+// than 3 s, so the checklist call's own wait (PAGE_WAIT) is left for the write.
+const OWN_RETRY = 10 * 1000
+const OWN_WAIT = 3 * 1000
 
 async function ownPageViaTeam(
   $: PageDollar & Pick<EngineInterface, 'clock'>,
@@ -1331,7 +1335,7 @@ async function ownPageViaTeam(
     const now = await $.clock.now()
     const was = team.own
     if (was !== undefined && (was.found?.page !== undefined || now - was.at < SWITCH_TTL)) return was.found
-    const late = $.clock.sleep(PAGE_WAIT).then(
+    const late = $.clock.sleep(OWN_WAIT).then(
       () => was?.found,
       () => new Promise<OwnPage | undefined>(() => {}),
     )
@@ -1350,15 +1354,18 @@ async function lookOwnPage(
   now: number,
 ): Promise<OwnPage | undefined> {
   const was = team.own
-  // A failure is asked again after a minute too.
-  team.own = { at: now, found: was?.found }
+  // A lookup that fails is tried again after OWN_RETRY, not a whole minute.
+  const failed = (): OwnPage | undefined => {
+    team.own = { at: now - SWITCH_TTL + OWN_RETRY, found: was?.found }
+    return was?.found
+  }
   const link = await teamSettingOf($, teamOption)
   if (link === '') return (team.own = { at: now, found: undefined }).found
   const at = await pageAt($, link, team.cache)
-  if (typeof at === 'string') return was?.found
-  if ((await memberOn($, at, team)) !== undefined || team.member === undefined) return was?.found
+  if (typeof at === 'string') return failed()
+  if ((await memberOn($, at, team)) !== undefined || team.member === undefined) return failed()
   const got = await $.mcp.call(at.server, 'db_get', { slug: at.page.slug, path: ownPageDoc(team.member.id) })
-  if (got.isError) return was?.found
+  if (got.isError) return failed()
   const doc = storedDoc(textOf(got))
   const raw = typeof doc?.page === 'string' ? pageSlug(doc.page) : ''
   const named = OWN_PAGE_LINK.test(raw) ? raw : undefined
@@ -1372,6 +1379,9 @@ async function lookOwnPage(
   }
   const found: OwnPage = { page, stored: raw !== '', declined: doc?.noPage === true, member: team.member.id, slug: at.page.slug }
   team.own = { at: now, found }
+  // A stored link not confirmed this time (its page didn't answer) is tried
+  // again soon too.
+  if (named !== undefined && page === undefined) team.own.at = now - SWITCH_TTL + OWN_RETRY
   return found
 }
 
