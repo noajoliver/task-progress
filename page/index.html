@@ -100,14 +100,18 @@ const isDone=d=>{const t=Number(d.total)||0;return t>0?(Number(d.done)||0)>=t:(N
 // with the refresh: 30 minutes on, the card is greyed like any quiet one.
 const isWaiting=d=>!!(d.waiting&&typeof d.waiting==='object'&&typeof d.waiting.kind==='string')&&!(d.source==='refresh'&&Date.now()-new Date(d.updatedAt).getTime()>30*60*1000);
 const isStale=d=>!isWaiting(d)&&!isDone(d)&&Date.now()-new Date(d.updatedAt).getTime()>30*60*1000;
-// The mod's version a thread runs (from 1.3.0; absent before), and the
-// newest any document on the page names. A thread still going on an older
-// one is flagged: it moves to the new one at its next wake after a pause.
+// The mod's version a thread runs (from 1.3.0; absent before), and, for each
+// person, the newest that person's documents of the last day name (on a team
+// page members install on their own, so one's release is no news to another;
+// a day keeps one test build from flagging threads for good). A thread still
+// going on an older one is flagged: it moves to the new one at its next wake
+// after a pause.
 const modVer=d=>typeof d.modVersion==='string'&&/^\d+\.\d+\.\d+$/.test(d.modVersion)?d.modVersion:'';
 const verCmp=(a,b)=>{const x=a.split('.').map(Number),y=b.split('.').map(Number);for(let i=0;i<3;i++)if(x[i]!==y[i])return x[i]-y[i];return 0};
-let newestMod='';
-const isOld=d=>{const v=modVer(d);return !!v&&!!newestMod&&!isDone(d)&&!isStale(d)&&verCmp(v,newestMod)<0};
-const oldNote=d=>isOld(d)?`<small class="tq old">Runs ${esc(modVer(d))}, older than ${esc(newestMod)}: it updates at its next wake after a pause</small>`:'';
+let newestMod=new Map();
+const newestFor=d=>newestMod.get(d._who||'')||'';
+const isOld=d=>{const v=modVer(d),n=newestFor(d);return !!v&&!!n&&!isDone(d)&&!isStale(d)&&verCmp(v,n)<0};
+const oldNote=d=>isOld(d)?`<small class="tq old">Runs ${esc(modVer(d))}, older than ${esc(newestFor(d))}: it updates at its next wake after a pause</small>`:'';
 // How long a thread has waited, for the Clear button: one waiting 30 minutes
 // may have ended without a word.
 const waitedLong=d=>isWaiting(d)&&Date.now()-new Date(d.waiting.since||d.updatedAt).getTime()>30*60*1000;
@@ -512,7 +516,7 @@ const wanted=()=>location.hash.slice(1);
   const merge=()=>{
     all=[...parts.values()].flat().sort((a,b)=>at(b.d)-at(a.d));
     docs=oneEach(all);team=owns===false||docs.some(x=>x.d._who);
-    newestMod=all.map(x=>modVer(x.d)).filter(Boolean).reduce((m,v)=>!m||verCmp(v,m)>0?v:m,'');
+    newestMod=new Map();for(const x of all){const v=modVer(x.d),k=x.d._who||'';if(v&&Date.now()-at(x.d)<24*60*60*1000&&(!newestMod.get(k)||verCmp(v,newestMod.get(k))>0))newestMod.set(k,v)}
     const theirs=m=>[...m].flatMap(([id,s])=>[...s].map(([k,v])=>[`${id}|${k}`,v]));
     saved=new Map([...theirs(pStyles),...top]);restyle();
     brands=new Map([...theirs(pBrands),...ownBrands]);

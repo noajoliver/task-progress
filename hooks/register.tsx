@@ -808,6 +808,12 @@ async function modVersionOf($: EngineInterface): Promise<string | undefined> {
   return v
 }
 
+// The version, only where the project has a page of the person's own to write
+// (a team page is written only beside one): no page, no read.
+async function modVersionFor($: EngineInterface, link: string, project: string | undefined): Promise<string | undefined> {
+  return (await pageLinkOf($, link, project)) === '' ? undefined : modVersionOf($)
+}
+
 // The page's link as the person pasted it, with no query or hash: its id, or
 // a link that get_artifact turns into one.
 const pageSlug = (raw: string): string => raw.trim().replace(/[?#].*$/, '').replace(/\/+$/, '')
@@ -2679,8 +2685,9 @@ export const register: Register = (on, options) => {
       }
       const work = queuePage(async () => {
         const project = await named()
-        const doc = pageDoc(applied.m, list, applied.ids, now, project, { thread, modVersion: await modVersionOf($) })
-        return writePage($, { op: 'set', data: await withWait($, session, doc) }, (await ownLink($, livePageSetting, teamPageOption, team)), project?.id, pageCache)
+        const link = await ownLink($, livePageSetting, teamPageOption, team)
+        const doc = pageDoc(applied.m, list, applied.ids, now, project, { thread, modVersion: await modVersionFor($, link, project?.id) })
+        return writePage($, { op: 'set', data: await withWait($, session, doc) }, link, project?.id, pageCache)
       })
       // The same document on the team page, once the thread's own page has
       // its write (so the project's name is learned once), with the wait as it
@@ -2688,8 +2695,9 @@ export const register: Register = (on, options) => {
       queueTeam(async () => {
         await work.catch(() => undefined)
         const project = await named()
-        const doc = pageDoc(applied.m, list, applied.ids, now, project, { thread, modVersion: await modVersionOf($) })
-        return writeTeam($, { op: 'set', data: await withWait($, session, doc) }, (await ownLink($, livePageSetting, teamPageOption, team)), teamPageOption, project?.id, pageCache, team)
+        const link = await ownLink($, livePageSetting, teamPageOption, team)
+        const doc = pageDoc(applied.m, list, applied.ids, now, project, { thread, modVersion: await modVersionFor($, link, project?.id) })
+        return writeTeam($, { op: 'set', data: await withWait($, session, doc) }, link, teamPageOption, project?.id, pageCache, team)
       })
       const project = known
       // The project's logo and color: found once a run, outside the page's

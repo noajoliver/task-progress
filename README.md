@@ -119,7 +119,7 @@ A cloud project thread gets a new process each time it wakes after sitting idle,
 
 To see which version a cloud session runs, ask it to read its own newest startup event: `get_session` with no id gives its id, `list_events` with kinds `["system"]` lists events, and `get_event` on the newest one with subtype `init` lists `plugins`, each with its `version`.
 
-From 1.3.0 each thread's document names the version of the mod it runs (`modVersion`, read from the mod's own `plugin.json`). A thread still going on a version older than the newest any document on the page names gets a line under its bar: "Runs 1.2.0, older than 1.3.0: it updates at its next wake after a pause". Finished and quiet threads, and documents from before 1.3.0 or a refresh, are never flagged.
+From 1.3.0 each thread's document names the version of the mod it runs (`modVersion`, read from the mod's own `plugin.json`). A thread still going on a version older than the newest that the same person's documents of the last 24 hours name gets a line under its bar: "Runs 1.2.0, older than 1.3.0: it updates at its next wake after a pause". Finished and quiet threads, and documents from before 1.3.0 or a refresh, are never flagged.
 
 To put such threads on the page, ask the project's chat to refresh it. The project's coordinator sees every thread of its project, so paste this there (or keep it in the project's instructions and just say "refresh the progress page"):
 
