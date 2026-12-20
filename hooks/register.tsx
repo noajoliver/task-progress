@@ -719,6 +719,9 @@ type PageDoc = {
   // What the thread waits on its person for; absent while it waits on nothing.
   waiting?: Waiting
   updatedAt: string
+  // The mod's version the thread runs, from its own plugin.json (from 1.3.0;
+  // absent where that can't be read).
+  modVersion?: string
   pct: number
   done: number
   total: number
@@ -746,7 +749,7 @@ const pageDoc = (
   ids: readonly string[],
   now: number,
   project?: Project,
-  extra: { thread?: string; waiting?: Waiting } = {},
+  extra: { thread?: string; waiting?: Waiting; modVersion?: string } = {},
 ): PageDoc => {
   const mine = subtree(m, ids)
   const { count, doneCount, closed } = leafCounts(list)
@@ -778,11 +781,31 @@ const pageDoc = (
     ...(extra.thread === undefined ? {} : { thread: extra.thread }),
     ...(extra.waiting === undefined ? {} : { waiting: { ...extra.waiting } }),
     updatedAt: new Date(now).toISOString(),
+    ...(extra.modVersion === undefined ? {} : { modVersion: extra.modVersion }),
     pct,
     done: doneCount,
     total: count,
     steps,
   }
+}
+
+// The version this process loaded, from the plugin's own plugin.json: read
+// once a run (a process loads the mod once, so it can't change), and left out
+// where it can't be read or isn't a plain x.y.z. The page flags a thread still
+// going on a version older than the newest it has seen.
+let modVersionFound: string | undefined
+async function modVersionOf($: EngineInterface): Promise<string | undefined> {
+  if (modVersionFound !== undefined) return modVersionFound
+  const text = await $.fs.read(`${$.plugin.root}/.claude-plugin/plugin.json`).catch(() => '')
+  let v: unknown
+  try {
+    v = (JSON.parse(text) as { version?: unknown }).version
+  } catch {
+    return undefined
+  }
+  if (typeof v !== 'string' || !/^\d+\.\d+\.\d+$/.test(v)) return undefined
+  modVersionFound = v
+  return v
 }
 
 // The page's link as the person pasted it, with no query or hash: its id, or
@@ -2656,7 +2679,7 @@ export const register: Register = (on, options) => {
       }
       const work = queuePage(async () => {
         const project = await named()
-        const doc = pageDoc(applied.m, list, applied.ids, now, project, { thread })
+        const doc = pageDoc(applied.m, list, applied.ids, now, project, { thread, modVersion: await modVersionOf($) })
         return writePage($, { op: 'set', data: await withWait($, session, doc) }, (await ownLink($, livePageSetting, teamPageOption, team)), project?.id, pageCache)
       })
       // The same document on the team page, once the thread's own page has
@@ -2665,7 +2688,7 @@ export const register: Register = (on, options) => {
       queueTeam(async () => {
         await work.catch(() => undefined)
         const project = await named()
-        const doc = pageDoc(applied.m, list, applied.ids, now, project, { thread })
+        const doc = pageDoc(applied.m, list, applied.ids, now, project, { thread, modVersion: await modVersionOf($) })
         return writeTeam($, { op: 'set', data: await withWait($, session, doc) }, (await ownLink($, livePageSetting, teamPageOption, team)), teamPageOption, project?.id, pageCache, team)
       })
       const project = known
