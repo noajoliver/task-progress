@@ -54,7 +54,7 @@ a.tl{display:block;color:inherit;text-decoration:none;padding:6px 8px;margin:0 -
 .tt{display:flex;flex-wrap:wrap;justify-content:space-between;gap:0 8px;font-size:14px;font-weight:600}.tt>span:first-child{flex:1 1 12em;overflow-wrap:anywhere}.tc{color:var(--grey);font-weight:400;white-space:nowrap}
 .segs{display:flex;gap:3px;margin-top:6px}.segs span{flex:1;height:6px;background:var(--line)}.segs .on{background:var(--accent,var(--ink))}.segs .now{background:var(--accent,var(--ink));opacity:.35}
 .tl .bar,.row .bar{margin:6px 0 0;height:6px}.tl .fill,.row .fill{background:var(--accent,var(--ink))}.tl.stale,.row.stale{color:var(--grey)}.tl.stale .on,.tl.stale .fill,.row.stale .on,.row.stale .fill{background:var(--grey)}
-.tq{display:block;font-size:13px;color:var(--grey);margin-top:4px}
+.tq{display:block;font-size:13px;color:var(--grey);margin-top:4px}.tq.old{color:var(--warn,var(--grey))}
 .tf{font-size:13px;color:var(--grey);border-top:1px solid var(--line);padding-top:10px;text-decoration:none}a.tf:hover,a.tf:focus-visible{color:var(--ink);text-decoration:underline}
 .wait{border-inline-start:6px solid var(--warn);background:var(--tile);padding:12px 16px;margin:16px 0 0}.wait b{color:var(--warn)}.wait p{margin:4px 0 0}.wait .when{color:var(--grey);font-size:14px}.wait a{color:var(--ink);font-weight:600;margin-inline-end:16px}
 .waits{background:var(--tile);border-inline-start:6px solid var(--warn);padding:16px 20px;margin-bottom:40px}.waits .lbl{color:var(--warn);margin-bottom:8px}.waits ul{list-style:none;margin:0;padding:0}.waits li{display:block;padding:10px 0;border-bottom:1px solid var(--line)}.waits li:last-child{border-bottom:0}.waits .wt{font-weight:600}.waits .wq{display:block;margin-top:2px}.waits .wa{display:flex;flex-wrap:wrap;gap:4px 16px;font-size:14px;margin-top:4px}.waits .wa a{color:var(--ink);font-weight:600}.waits .wa a+a{color:var(--grey);font-weight:400}.waits .when{color:var(--grey)}
@@ -100,6 +100,18 @@ const isDone=d=>{const t=Number(d.total)||0;return t>0?(Number(d.done)||0)>=t:(N
 // with the refresh: 30 minutes on, the card is greyed like any quiet one.
 const isWaiting=d=>!!(d.waiting&&typeof d.waiting==='object'&&typeof d.waiting.kind==='string')&&!(d.source==='refresh'&&Date.now()-new Date(d.updatedAt).getTime()>30*60*1000);
 const isStale=d=>!isWaiting(d)&&!isDone(d)&&Date.now()-new Date(d.updatedAt).getTime()>30*60*1000;
+// The mod's version a thread runs (from 1.3.0; absent before), and, for each
+// person, the newest that person's documents of the last day name (on a team
+// page members install on their own, so one's release is no news to another;
+// a day keeps one test build from flagging threads for good). A thread still
+// going on an older one is flagged: it moves to the new one at its next wake
+// after a pause.
+const modVer=d=>typeof d.modVersion==='string'&&/^\d+\.\d+\.\d+$/.test(d.modVersion)?d.modVersion:'';
+const verCmp=(a,b)=>{const x=a.split('.').map(Number),y=b.split('.').map(Number);for(let i=0;i<3;i++)if(x[i]!==y[i])return x[i]-y[i];return 0};
+let newestMod=new Map();
+const newestFor=d=>newestMod.get(d._who||'')||'';
+const isOld=d=>{const v=modVer(d),n=newestFor(d);return !!v&&!!n&&!isDone(d)&&!isStale(d)&&verCmp(v,n)<0};
+const oldNote=d=>isOld(d)?`<small class="tq old">Runs ${esc(modVer(d))}, older than ${esc(newestFor(d))}: it updates at its next wake after a pause</small>`:'';
 // How long a thread has waited, for the Clear button: one waiting 30 minutes
 // may have ended without a word.
 const waitedLong=d=>isWaiting(d)&&Date.now()-new Date(d.waiting.since||d.updatedAt).getTime()>30*60*1000;
@@ -284,7 +296,7 @@ const card=(d,id,tag,h='h2')=>{
   const stale=isStale(d);
   const meta=(total?`${done} of ${total} steps done`:'')+(d.updatedAt?` · ${stale?'last update':isRefill(d)?'refreshed':'updated'} ${rel(d.updatedAt)}`:'');
   const clear=clearBtn(d,id);
-  return `<section${stale?' class="stale"':''}><header><div class="pct">${pct}%</div><div>${tag?`<span class="tag">${esc(tag)}</span>`:''}<${h}>${esc(d.title||'Progress')}</${h}></div><div class="meta">${meta}${clear?'<br>'+clear:''}</div></header>${waitBox(d)}<div class="bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${pct}" aria-label="${esc(d.title||'Progress')}"><div class="fill" style="width:${pct}%"></div></div>${stepList(d)}</section>`;
+  return `<section${stale?' class="stale"':''}><header><div class="pct">${pct}%</div><div>${tag?`<span class="tag">${esc(tag)}</span>`:''}<${h}>${esc(d.title||'Progress')}</${h}></div><div class="meta">${meta}${clear?'<br>'+clear:''}</div></header>${waitBox(d)}${oldNote(d)}<div class="bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${pct}" aria-label="${esc(d.title||'Progress')}"><div class="fill" style="width:${pct}%"></div></div>${stepList(d)}</section>`;
 };
 // Every project on the page, newest update first, each with its threads and a
 // name: the one its newest named document gives, else its id.
@@ -377,7 +389,7 @@ const wanted=()=>location.hash.slice(1);
   // the agent on it), or, gone quiet, when it last updated.
   const nowLine=d=>{if(isStale(d))return `<small class="tq">Last update ${rel(d.updatedAt)}</small>`;if(isDone(d))return '';
     const l=Array.isArray(d.steps)?d.steps:[],s=[...l].reverse().find(s=>s&&!s.agent&&s.state==='active'),a=l.filter(s=>s&&s.agent&&s.state==='active');
-    return s?`<small class="tq">Now: ${esc(s.label)}${a.length?' · '+(a.length===1?esc(a[0].label):plural(a.length,'agent')):''}</small>`:''};
+    return (s?`<small class="tq">Now: ${esc(s.label)}${a.length?' · '+(a.length===1?esc(a[0].label):plural(a.length,'agent')):''}</small>`:'')+oldNote(d)};
   const dashboard=gs=>{
     document.title=`${badgeCount(docs)}All projects: live progress`;
     const live=docs.filter(x=>!isDone(x.d)&&!isStale(x.d));
@@ -496,7 +508,9 @@ const wanted=()=>location.hash.slice(1);
     catch(e){b.textContent=e&&e.code==='invalid_argument'?'Only its person, the owner or an editor can clear':e&&/^not[-_]found$/.test(e.code)?'Already cleared, or not yours to clear':'Could not clear';}
   });
   // Cards turn stale by the clock alone, so draw again each minute.
-  setInterval(()=>{if(docs.length)draw()},60*1000);
+  // A version seen only in documents a day old drops out at the redraw too.
+  const seenMods=()=>{newestMod=new Map();for(const x of all){const v=modVer(x.d),k=x.d._who||'';if(v&&Date.now()-at(x.d)<24*60*60*1000&&(!newestMod.get(k)||verCmp(v,newestMod.get(k))>0))newestMod.set(k,v)}};
+  setInterval(()=>{if(docs.length){seenMods();draw()}},60*1000);
   // The page's own documents, and on a team page each member's, by member id
   // ('' for the page's own). A member's styles and brands are keyed to that
   // member's projects only, so no one restyles another's tile.
@@ -504,6 +518,7 @@ const wanted=()=>location.hash.slice(1);
   const merge=()=>{
     all=[...parts.values()].flat().sort((a,b)=>at(b.d)-at(a.d));
     docs=oneEach(all);team=owns===false||docs.some(x=>x.d._who);
+    seenMods();
     const theirs=m=>[...m].flatMap(([id,s])=>[...s].map(([k,v])=>[`${id}|${k}`,v]));
     saved=new Map([...theirs(pStyles),...top]);restyle();
     brands=new Map([...theirs(pBrands),...ownBrands]);

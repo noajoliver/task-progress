@@ -973,6 +973,45 @@ test('with a live page set, each checklist update is written to its document', {
   expect(second!.data).toMatchObject({ done: 2, total: 2, pct: 100 })
 })
 
+test('each page write names the version of the mod the thread runs, from its plugin.json', { options: { livePage: PAGE_ID } }, async ($, on) => {
+  const calls: McpCall[] = []
+  const read: string[] = []
+  engine(on, [])
+  artifacts(on, calls)
+  on('fs.read', (_, e) => {
+    read.push(e.path)
+    return e.path.endsWith('/.claude-plugin/plugin.json') ? { value: '{"name":"task-progress","version":"9.8.7"}' } : { deny: `ENOENT: ${e.path}` }
+  })
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await $.tool.call(card('Job\n\n✓ One\n✱ Two'))
+  await $.tool.call(card('Job\n\n✓ One\n✓ Two'))
+  await settle()
+  const w = writes(calls)
+  expect(w).toHaveLength(2)
+  expect(w.map(x => (x.data as { modVersion?: unknown }).modVersion)).toEqual(['9.8.7', '9.8.7'])
+  // Read once: a process loads one version.
+  expect(read.filter(p => p.endsWith('/.claude-plugin/plugin.json'))).toHaveLength(1)
+})
+
+test('a plugin.json that is unreadable or names no plain version leaves the version out', { options: { livePage: PAGE_ID } }, async ($, on) => {
+  const calls: McpCall[] = []
+  let answer: { value: string } | { deny: string } = { deny: 'ENOENT' }
+  engine(on, [])
+  artifacts(on, calls)
+  on('fs.read', (_, e) => (e.path.endsWith('/.claude-plugin/plugin.json') ? answer : { deny: `ENOENT: ${e.path}` }))
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await $.tool.call(card('Job\n\n✱ One'))
+  await settle()
+  answer = { value: '{"version":"1.3.0-beta<b>"}' }
+  await $.tool.call(card('Job\n\n✱ One\n○ Two'))
+  await settle()
+  answer = { value: '{"version":"1.3.0"}' }
+  await $.tool.call(card('Job\n\n✓ One\n✱ Two'))
+  await settle()
+  // A failed read is tried again at the next write, and a version found then is used.
+  expect(writes(calls).map(x => (x.data as { modVersion?: unknown }).modVersion)).toEqual([undefined, undefined, '1.3.0'])
+})
+
 test("a document this session doesn't know the version of is read, then written once more", { options: { livePage: PAGE_ID } }, async ($, on) => {
   const calls: McpCall[] = []
   engine(on)
