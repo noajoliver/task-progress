@@ -112,7 +112,11 @@ On the dashboard a "Waiting on you" box above the tiles lists every waiting thre
 
 ### Threads that were already running
 
-A thread loads the mod once, when it starts, so one already running when you update the mod keeps its old version, and one started before you installed the mod writes nothing. Nothing reloads it: a plugin from claude.ai is copied into the session at its start, and only a plugin loaded straight from a folder (`--plugin-dir`, a mods folder) reloads while a session runs.
+A session loads the mod when its process starts, and keeps that copy until the process ends; nothing reloads it in between (only a plugin loaded straight from a folder, with `--plugin-dir` or a mods folder, reloads while a session runs). In the terminal, `/reload-plugins` loads the installed copy again.
+
+A cloud project thread gets a new process each time it wakes after sitting idle, and each new process loads the newest copy of the plugin from your claude.ai account. So a cloud thread that was running when you updated the mod moves to the new version at its next wake after a pause. Only a thread in the middle of a turn keeps the old version, until that turn ends and it wakes again. Your account's copy follows the repo by itself after a release. A thread that runs on your computer over Remote Control loads the copy the desktop app synced when it started, so there the app needs a full restart (tray too) before threads get a new version. A project's chat (its coordinator) has been seen loading no plugins from your account; where an organization installs the mod through managed settings it may load it, and it then follows the same rule as a cloud thread (not yet checked).
+
+To see which version a cloud session runs, ask it to read its own newest startup event: `get_session` with no id gives its id, `list_events` with kinds `["system"]` lists events, and `get_event` on the newest one with subtype `init` lists `plugins`, each with its `version`.
 
 To put such threads on the page, ask the project's chat to refresh it. The project's coordinator sees every thread of its project, so paste this there (or keep it in the project's instructions and just say "refresh the progress page"):
 

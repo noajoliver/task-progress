@@ -128,7 +128,7 @@ Project instructions are the place for this rule, because the project's chat rea
 
 ## 6. Check it works
 
-1. Start a **new** project thread (a thread that was already running keeps the plugin and settings it started with).
+1. Start a **new** project thread (a cloud thread that was already running picks up a new plugin version only at its next wake after a pause, and one on your computer only after the desktop app restarts).
 2. Give it one of the test prompts below.
 3. Open the page. The thread should appear under its project within a few seconds of its first checklist update.
 
@@ -248,7 +248,7 @@ If managed settings don't reach where a member's threads run, they set `TASK_PRO
 | --- | --- | --- |
 | No pane in the terminal or Code tab | Plugin not installed on that computer | Step 1 on that computer |
 | A project thread's card has no title row or bar | Plugin not on your claude.ai account, off, or in another organization | Step 2, then start a new thread |
-| A thread that was already running is missing from the page, or acts like an older version | Threads keep the plugin version and settings they started with | Start a new thread. To show running threads, see "Threads that were already running" in the README |
+| A thread that was already running is missing from the page, or acts like an older version | A session keeps the plugin version it loaded until its process ends: a cloud thread until its next wake after a pause, a thread on your computer until the desktop app restarts | Send the thread a message after it has sat idle a few minutes, or start a new thread. See "Threads that were already running" in the README |
 | Only one project appears on the page | The setting is a `chan_…=<link>` entry, not the plain link | Change it to the plain link everywhere (step 4) |
 | Threads on one computer never write | Variable not set there, the app wasn't fully restarted, or the variable isn't reaching threads | Set it, quit the app fully (tray too) and reopen; set the `livePage` option too |
 | Cloud threads in one project never write | Its cloud environment has no `TASK_PROGRESS_PAGE` | Step 4, "In the cloud", for that environment |
