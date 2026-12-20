@@ -508,7 +508,9 @@ const wanted=()=>location.hash.slice(1);
     catch(e){b.textContent=e&&e.code==='invalid_argument'?'Only its person, the owner or an editor can clear':e&&/^not[-_]found$/.test(e.code)?'Already cleared, or not yours to clear':'Could not clear';}
   });
   // Cards turn stale by the clock alone, so draw again each minute.
-  setInterval(()=>{if(docs.length)draw()},60*1000);
+  // A version seen only in documents a day old drops out at the redraw too.
+  const seenMods=()=>{newestMod=new Map();for(const x of all){const v=modVer(x.d),k=x.d._who||'';if(v&&Date.now()-at(x.d)<24*60*60*1000&&(!newestMod.get(k)||verCmp(v,newestMod.get(k))>0))newestMod.set(k,v)}};
+  setInterval(()=>{if(docs.length){seenMods();draw()}},60*1000);
   // The page's own documents, and on a team page each member's, by member id
   // ('' for the page's own). A member's styles and brands are keyed to that
   // member's projects only, so no one restyles another's tile.
@@ -516,7 +518,7 @@ const wanted=()=>location.hash.slice(1);
   const merge=()=>{
     all=[...parts.values()].flat().sort((a,b)=>at(b.d)-at(a.d));
     docs=oneEach(all);team=owns===false||docs.some(x=>x.d._who);
-    newestMod=new Map();for(const x of all){const v=modVer(x.d),k=x.d._who||'';if(v&&Date.now()-at(x.d)<24*60*60*1000&&(!newestMod.get(k)||verCmp(v,newestMod.get(k))>0))newestMod.set(k,v)}
+    seenMods();
     const theirs=m=>[...m].flatMap(([id,s])=>[...s].map(([k,v])=>[`${id}|${k}`,v]));
     saved=new Map([...theirs(pStyles),...top]);restyle();
     brands=new Map([...theirs(pBrands),...ownBrands]);
