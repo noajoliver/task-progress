@@ -846,12 +846,15 @@ const keptDoc = (d: Record<string, unknown> | undefined): PageDoc | undefined =>
 // the same title it does, however its steps are reworded or added to, unless
 // none of them is done: that is the work begun again. Under another title it
 // does only while three quarters of the finished steps are still there, done.
-const goesOn = (was: PageDoc, now: PageDoc): boolean => {
-  if (!isDoneDoc(was)) return now.title === was.title
-  if (now.title === was.title) return now.done > 0
-  const labels = (d: PageDoc) => d.steps.filter(s => s?.agent !== true && s?.state === 'done').map(s => s?.label)
+// With no header there is no title to go by: it does while one finished step
+// is still there, done, as it was or with words added or taken off its end.
+const goesOn = (was: PageDoc, now: PageDoc, isUntitled: boolean): boolean => {
+  if (!isDoneDoc(was)) return isUntitled || now.title === was.title
+  const labels = (d: PageDoc) => d.steps.filter(s => s?.agent !== true && s?.state === 'done').map(s => s?.label ?? '')
   const before = labels(was)
   const after = labels(now)
+  if (isUntitled) return before.some(b => after.some(a => a !== '' && b !== '' && (a.startsWith(b) || b.startsWith(a))))
+  if (now.title === was.title) return now.done > 0
   let kept = 0
   for (const l of before) {
     const i = after.indexOf(l)
@@ -2812,10 +2815,10 @@ export const register: Register = (on, options) => {
         // This list and the one it takes the place of are on record before
         // anything that can fail.
         const was = run.last
-        // An update with no header goes on under the title it had.
         const isUntitled = list.header === '' && !startNew
-        if (isUntitled && was !== undefined) doc.title = title = was.title
-        const isSame = was !== undefined && !startNew && goesOn(was, doc)
+        const isSame = was !== undefined && !startNew && goesOn(was, doc, isUntitled)
+        // A list that goes on with no header keeps the title it had.
+        if (isUntitled && isSame) doc.title = title = was.title
         if (was !== undefined && !isSame) {
           if (isDoneDoc(was)) run.owed.set(pastDocPath(path, was), { doc: pastDoc(was, doc), list: run.lists })
           run.lists += 1
@@ -2833,11 +2836,9 @@ export const register: Register = (on, options) => {
           const left = await storedPage($, pageLink, pageCache, path)
           if (typeof left === 'string') return left
           run.isUnread = false
-          if (left.doc !== undefined && run.first.isUntitled) {
-            run.first.doc.title = left.doc.title
-            if (isUntitled && run.lists === 0) doc.title = title = left.doc.title
-          }
-          const isLeft = left.doc !== undefined && !run.first.isNew && goesOn(left.doc, run.first.doc)
+          const isLeft = left.doc !== undefined && !run.first.isNew && goesOn(left.doc, run.first.doc, run.first.isUntitled)
+          if (left.doc !== undefined && isLeft && isUntitled && run.first.isUntitled && run.lists === 0)
+            doc.title = title = left.doc.title
           if (left.exists) run.holds = isLeft ? 0 : -1
           if (left.doc !== undefined && isDoneDoc(left.doc)) {
             if (!isLeft)
@@ -2859,6 +2860,8 @@ export const register: Register = (on, options) => {
         const data = await withWait($, session, doc)
         const send = (beside: typeof keeping) =>
           writeAt($, pageLink, { op: 'set', data }, pageCache, path, undefined, beside.map(([at, one]) => [at, one.doc] as const))
+            // One that throws counts as refused too.
+            .catch((err: unknown) => `failed: ${err instanceof Error ? err.message : String(err)}`)
         const wrote = await send(keeping)
         if (wrote.startsWith('written')) {
           run.refused = 0

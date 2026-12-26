@@ -3169,11 +3169,14 @@ test('a kept checklist whose write went through unheard does not hold up the nex
   expect(progressDocs(docs).map(([, d]) => `${d.title} ${d.done}`).sort()).toEqual(['First 1', 'Second 1'])
 })
 
-test('a page that takes no new documents still gets the current checklist', { options: { livePage: PAGE_ID } }, async ($, on) => {
+for (const how of ['refuses', 'throws on'] as const)
+  test(`a page that ${how} new documents still gets the current checklist`, { options: { livePage: PAGE_ID } }, async ($, on) => {
   engine(on)
-  on('mcp.call', { tool: 'db_write' }, (_, e, next) =>
-    /_past_/.test(JSON.stringify(e.args.ops)) ? { value: { content: [{ type: 'text', text: 'full' }], isError: true } } : next(e),
-  )
+  on('mcp.call', { tool: 'db_write' }, (_, e, next) => {
+    if (!/_past_/.test(JSON.stringify(e.args.ops))) return next(e)
+    if (how === 'throws on') throw new Error('timed out')
+    return { value: { content: [{ type: 'text', text: 'full' }], isError: true } }
+  })
   const docs = twoPages(on, [])
   await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
   await $.tool.call(card('First\n\n✓ One'))
@@ -3233,6 +3236,24 @@ for (const [name, before, restarted] of [
     await settle()
     expect(progressDocs(docs).map(([, d]) => d.title)).toEqual(['Second'])
   })
+
+for (const isRestarted of [false, true])
+  for (const next of ['✱ Write docs\n○ Publish', '✓ Read the spec\n✱ Write export'])
+    test(`other work sent with no header is a checklist of its own${isRestarted ? ' after a restart' : ''}: ${next.split('\n')[0]}`, { options: { livePage: PAGE_ID } }, async ($, on) => {
+      engine(on)
+      const first = { title: 'Fix login', done: 1, total: 1, pct: 100, updatedAt: isoAt(T0), steps: [{ label: 'Build', state: 'done', depth: 0 }] }
+      const docs = twoPages(on, [], isRestarted ? { 'progress/sess_1': first } : {})
+      if (isRestarted)
+        on('state.get', (_, e, pass) =>
+          (e as { key: string }).key === 'pageSent' ? { value: { value: { 'sess/1': true }, version: 1 } } : pass(e),
+        )
+      await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+      if (!isRestarted) await $.tool.call(card('Fix login\n\n✓ Build'))
+      await $.tool.call(card(next))
+      await settle()
+      const own = next.split('\n')[0]!.slice(2)
+      expect(progressDocs(docs).map(([, d]) => d.title).sort()).toEqual(['Fix login', own])
+    })
 
 test('after a restart, an update with no header goes on under the title the page holds', { options: { livePage: PAGE_ID } }, async ($, on) => {
   engine(on, [], [], false, () => T0 + 60_000)
