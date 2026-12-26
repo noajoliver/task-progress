@@ -353,10 +353,10 @@ const wanted=()=>location.hash.slice(1);
   // Every finished checklist of a project, newest first: its threads that are
   // done, and those a thread finished before its current one (documents another
   // stands in for). A refresh is only a copy: a superseded one is left out,
-  // and one that stands for its thread stands for the thread's newest own
+  // and a finished one that stands for its thread stands for the thread's newest own
   // document, so the same work never counts twice. A past one's wait is over.
-  const copied=x=>{const t=threadOf(x.d),same=y=>threadOf(y.d)===t&&(y.d._who||'')===(x.d._who||'');
-    return isRefill(x.d)||(isRefill(docs.find(same).d)&&all.find(y=>same(y)&&!isRefill(y.d))===x)};
+  const copied=x=>{const t=threadOf(x.d),same=y=>threadOf(y.d)===t&&(y.d._who||'')===(x.d._who||''),now=docs.find(same).d;
+    return isRefill(x.d)||(isRefill(now)&&isDone(now)&&all.find(y=>same(y)&&!isRefill(y.d))===x)};
   const finishedOf=key=>all.filter(x=>groupOf(x.d)===key&&isDone(x.d)&&(docs.includes(x)?!isWaiting(x.d):!copied(x))).map(x=>docs.includes(x)?x:{...x,d:{...x.d,waiting:undefined}});
   // The heading a finished checklist goes under: the day it finished.
   const dayOf=t=>{const d=new Date(t);if(isNaN(d))return 'earlier';const n=new Date(),y=new Date(n.getFullYear(),n.getMonth(),n.getDate()-1);
@@ -540,8 +540,9 @@ const wanted=()=>location.hash.slice(1);
     // Clear removes the card's document and every refresh of that thread, the
     // refreshes first, so a refresh never takes the card's place. A thread's
     // own documents stay unless shown: only the thread itself writes those.
+    // Clearing a checklist the thread finished earlier leaves its refreshes: they show newer progress.
     const x=all.find(x=>x.id===b.dataset.id),t=x?threadOf(x.d):'';
-    const fills=t?all.filter(y=>y!==x&&(y.d._who||'')===(x.d._who||'')&&threadOf(y.d)===t&&isRefill(y.d)).map(y=>y.path):[];
+    const fills=t&&docs.includes(x)?all.filter(y=>y!==x&&(y.d._who||'')===(x.d._who||'')&&threadOf(y.d)===t&&isRefill(y.d)).map(y=>y.path):[];
     try{
       if(!x)throw new Error('gone');
       const r=await Promise.allSettled(fills.map(p=>db.doc(p).delete()));
