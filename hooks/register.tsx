@@ -719,6 +719,8 @@ type PageDoc = {
   // What the thread waits on its person for; absent while it waits on nothing.
   waiting?: Waiting
   updatedAt: string
+  // When the checklist was first all done; absent while it isn't.
+  finishedAt?: string
   // The mod's version the thread runs, from its own plugin.json (from 1.3.0;
   // absent where that can't be read).
   modVersion?: string
@@ -821,6 +823,69 @@ const pageSlug = (raw: string): string => raw.trim().replace(/[?#].*$/, '').repl
 // One session's document: progress/<session id>, the id cut to safe characters.
 const pageDocPath = (sessionId: string): string =>
   `progress/${sessionId.replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 120) || 'session'}`
+
+// ---- finished checklists -----------------------------------------------------
+// A session's document holds its current checklist. One that was finished moves
+// to a document of its own, progress/<session id>_past_<when it finished>,
+// before another checklist takes its place, so the page can list them all.
+
+const isDoneDoc = (d: PageDoc): boolean => d.total > 0 && d.done >= d.total
+
+// A document the page holds, where it has the shape this mod writes.
+const keptDoc = (d: Record<string, unknown> | undefined): PageDoc | undefined =>
+  d !== undefined &&
+  typeof d.title === 'string' &&
+  typeof d.updatedAt === 'string' &&
+  typeof d.done === 'number' &&
+  typeof d.total === 'number' &&
+  Array.isArray(d.steps)
+    ? (d as unknown as PageDoc)
+    : undefined
+
+// Whether a checklist goes on with the work of a finished one before it. Under
+// the same title it does, however its steps are reworded or added to, unless
+// none of them is done: that is the work begun again. Under another title it
+// does only while three quarters of the finished steps are still there, done.
+// With no header there is no title to go by: it does while one finished step
+// is still there, done, as it was or with words added or taken off its end.
+const goesOn = (was: PageDoc, now: PageDoc, isUntitled: boolean): boolean => {
+  if (!isDoneDoc(was)) return isUntitled || now.title === was.title
+  const labels = (d: PageDoc) => d.steps.filter(s => s?.agent !== true && s?.state === 'done').map(s => s?.label ?? '')
+  const before = labels(was)
+  const after = labels(now)
+  if (isUntitled) return before.some(b => after.some(a => a !== '' && b !== '' && (a.startsWith(b) || b.startsWith(a))))
+  if (now.title === was.title) return now.done > 0
+  let kept = 0
+  for (const l of before) {
+    const i = after.indexOf(l)
+    if (i < 0) continue
+    after.splice(i, 1)
+    kept += 1
+  }
+  return kept >= before.length * 0.75
+}
+
+const finishOf = (d: PageDoc): string => (Number.isFinite(Date.parse(d.finishedAt ?? '')) ? d.finishedAt! : d.updatedAt)
+
+// The finished checklist as it is kept: dated when it finished, waiting on
+// nothing, with what the thread has learned since of its project and its id.
+const pastDoc = (was: PageDoc, now: PageDoc): PageDoc => {
+  const { waiting: _, ...rest } = was
+  const project = mergeProject(was.project, now.project)
+  const thread = was.thread ?? now.thread
+  return {
+    ...rest,
+    ...(project === undefined ? {} : { project: { ...project } }),
+    ...(thread === undefined ? {} : { thread }),
+    // Nothing updates this document again, so no agent stays running on it.
+    steps: was.steps.map(s => (s?.agent === true && s.state === 'active' ? { ...s, state: 'done' as const, note: 'ended' } : s)),
+    updatedAt: finishOf(was),
+    finishedAt: finishOf(was),
+  }
+}
+
+const pastDocPath = (docPath: string, was: PageDoc): string =>
+  `${docPath}_past_${finishOf(was).replace(/[^0-9]/g, '')}`
 
 // The artifacts server, by its tools' names: the step text goes to no other
 // server, whatever tools it has.
@@ -2044,7 +2109,8 @@ async function pageAt(
   return { server, page: cache.page }
 }
 
-// Writes one change to one document of the page at a link.
+// Writes one change to one document of the page at a link. New documents given
+// `beside` it go in the same call, which commits all or none.
 async function writeAt(
   $: PageDollar,
   link: string,
@@ -2052,15 +2118,20 @@ async function writeAt(
   cache: PageCache,
   path: string,
   replaces?: (stored: string) => boolean,
+  beside: readonly (readonly [path: string, doc: PageDoc])[] = [],
 ): Promise<string> {
   const at = await pageAt($, link, cache)
   if (typeof at === 'string') return at
   const { server, page } = at
+  let extra = beside
   const { slug } = page
   const write = (ifVersion: number | undefined) =>
     $.mcp.call(server, 'db_write', {
       slug,
-      ops: [{ op: change.op, path, ...('data' in change ? { data: change.data } : {}), ...(ifVersion === undefined ? {} : { ifVersion }) }],
+      ops: [
+        { op: change.op, path, ...('data' in change ? { data: change.data } : {}), ...(ifVersion === undefined ? {} : { ifVersion }) },
+        ...extra.map(([to, data]) => ({ op: 'set', path: to, data })),
+      ],
       ...(page.sharedLive === undefined ? {} : { shared_live: page.sharedLive }),
     })
   let wrote = await write((await read($, pageVersion))[path])
@@ -2077,6 +2148,13 @@ async function writeAt(
     const got = await $.mcp.call(server, 'db_get', { slug, path })
     if (replaces !== undefined && !got.isError && /"exists"\s*:\s*true/.test(textOf(got)) && !replaces(textOf(got)))
       return `kept: ${path} holds another find`
+    // One already there went through in a call whose answer was lost.
+    const missing: (typeof beside)[number][] = []
+    for (const one of extra) {
+      const there = await $.mcp.call(server, 'db_get', { slug, path: one[0] })
+      if (there.isError || /"exists"\s*:\s*false/.test(textOf(there))) missing.push(one)
+    }
+    extra = missing
     wrote = await write(got.isError ? undefined : versionIn(textOf(got)))
   }
   const version = wrote.isError ? undefined : versionIn(textOf(wrote))
@@ -2087,6 +2165,22 @@ async function writeAt(
   return wrote.isError
     ? `failed: db_write on ${server} refused: ${textOf(wrote).slice(0, 200)}`
     : `written to ${path} on ${server}`
+}
+
+// What the page holds at a path: its document (none where it has none, or one
+// this mod didn't write), or why it could not be read.
+async function storedPage(
+  $: PageDollar,
+  link: string,
+  cache: PageCache,
+  path: string,
+): Promise<{ exists: boolean; doc?: PageDoc } | string> {
+  const at = await pageAt($, link, cache)
+  if (typeof at === 'string') return at
+  const got = await $.mcp.call(at.server, 'db_get', { slug: at.page.slug, path })
+  if (got.isError) return `failed: db_get on ${at.server} refused: ${textOf(got).slice(0, 200)}`
+  const doc = keptDoc(storedDoc(textOf(got)))
+  return { exists: !/"exists"\s*:\s*false/.test(textOf(got)), ...(doc === undefined ? {} : { doc }) }
 }
 
 const bump = (was: Activity | undefined, tool: string, at: number): Activity => ({
@@ -2336,6 +2430,26 @@ export const register: Register = (on, options) => {
   // The sessions whose transcript was read for their project's name, this run.
   const nameSought = new Set<string>()
   const nameFound = new Map<string, Project>()
+  // What this run knows of each session's checklists on the page.
+  type PageRun = {
+    // What an earlier run left on the page is still to be read.
+    isUnread: boolean
+    // The run's first list, and how many took its place since.
+    first?: { doc: PageDoc; isNew: boolean; isUntitled: boolean }
+    lists: number
+    // The list last sent, whether or not the page took it.
+    last?: PageDoc
+    // The number of the list the page holds, as far as this run knows: -1 is
+    // one from before a restart. Only a write that went through changes it.
+    holds?: number
+    // Finished lists still to be kept, by path, each with its number. The one
+    // the page holds is looked for before every write that would keep it: gone,
+    // it was cleared there and is not brought back.
+    owed: Map<string, { doc: PageDoc; list: number }>
+    // The writes with finished lists in them refused in a row.
+    refused: number
+  }
+  const pageRuns = new Map<string, PageRun>()
   // How the last page write went, as said on a call result.
   let reportedOutcome = ''
   // The sessions whose wait was held up to the transcript this turn: once a
@@ -2650,6 +2764,9 @@ export const register: Register = (on, options) => {
       // From here a wait's change is queued for the page too; this document
       // reads the wait when its turn to be written comes, so neither one
       // written before it is overwritten with an older wait.
+      // A state that can't be read counts as sent: the page is then looked at first.
+      const sentBefore =
+        session !== undefined && (await read($, pageSent).catch(() => ({ [session]: true }) as Record<string, boolean>))[session] === true
       if (session !== undefined)
         await update($, pageSent, v => (v[session] === true ? v : { ...v, [session]: true }), {
           lasts: 'transcript',
@@ -2683,11 +2800,75 @@ export const register: Register = (on, options) => {
         ).catch(() => undefined)
         return found
       }
+      let finishedAt: string | undefined
+      let title: string | undefined
       const work = queuePage(async () => {
         const project = await named()
         const link = await ownLink($, livePageSetting, teamPageOption, team)
         const doc = pageDoc(applied.m, list, applied.ids, now, project, { thread, modVersion: await modVersionFor($, link, project?.id) })
-        return writePage($, { op: 'set', data: await withWait($, session, doc) }, link, project?.id, pageCache)
+        const pageLink = await pageLinkOf($, link, project?.id)
+        if (session === undefined)
+          return writePage($, { op: 'set', data: await withWait($, session, doc) }, link, project?.id, pageCache)
+        const path = pageDocPath(session)
+        const run: PageRun = pageRuns.get(session) ?? { isUnread: sentBefore, lists: 0, owed: new Map(), refused: 0 }
+        pageRuns.set(session, run)
+        // This list and the one it takes the place of are on record before
+        // anything that can fail.
+        const was = run.last
+        const isUntitled = list.header === '' && !startNew
+        const isSame = was !== undefined && !startNew && goesOn(was, doc, isUntitled)
+        // A list that goes on with no header keeps the title it had.
+        if (isUntitled && isSame) doc.title = title = was.title
+        if (was !== undefined && !isSame) {
+          if (isDoneDoc(was)) run.owed.set(pastDocPath(path, was), { doc: pastDoc(was, doc), list: run.lists })
+          run.lists += 1
+        }
+        const finish = (at: string) => {
+          doc.finishedAt = finishedAt = at
+        }
+        if (isDoneDoc(doc)) finish(isSame && isDoneDoc(was) ? finishOf(was) : doc.updatedAt)
+        run.first ??= { doc, isNew: startNew, isUntitled }
+        run.last = doc
+        if (pageLink === '') return 'off'
+        // After a restart, what the page holds came before this run's first
+        // list. The page is not written over before it could be read.
+        if (run.isUnread) {
+          const left = await storedPage($, pageLink, pageCache, path)
+          if (typeof left === 'string') return left
+          run.isUnread = false
+          const isLeft = left.doc !== undefined && !run.first.isNew && goesOn(left.doc, run.first.doc, run.first.isUntitled)
+          if (left.doc !== undefined && isLeft && isUntitled && run.first.isUntitled && run.lists === 0)
+            doc.title = title = left.doc.title
+          if (left.exists) run.holds = isLeft ? 0 : -1
+          if (left.doc !== undefined && isDoneDoc(left.doc)) {
+            if (!isLeft)
+              run.owed.set(pastDocPath(path, left.doc), { doc: pastDoc(left.doc, doc), list: -1 })
+            else if (run.lists === 0 && isDoneDoc(doc)) finish(finishOf(left.doc))
+          }
+        }
+        const held = [...run.owed].filter(([, one]) => one.list === run.holds)
+        if (held.length > 0) {
+          const there = await storedPage($, pageLink, pageCache, path)
+          if (typeof there === 'string') return there
+          if (!there.exists) for (const [at] of held) run.owed.delete(at)
+        }
+        // Finished lists are kept in the same write that takes their place on
+        // the page, all or none: none is lost, and none shows twice. A page that
+        // refuses them three times in a row (one that takes no new documents)
+        // gets the current list alone, so the thread's card doesn't freeze.
+        const keeping = [...run.owed].slice(0, 20)
+        const data = await withWait($, session, doc)
+        const send = (beside: typeof keeping) =>
+          writeAt($, pageLink, { op: 'set', data }, pageCache, path, undefined, beside.map(([at, one]) => [at, one.doc] as const))
+            // One that throws counts as refused too.
+            .catch((err: unknown) => `failed: ${err instanceof Error ? err.message : String(err)}`)
+        const wrote = await send(keeping)
+        if (wrote.startsWith('written')) {
+          run.refused = 0
+          run.holds = run.lists
+          for (const [at] of keeping) run.owed.delete(at)
+        } else if (keeping.length > 0 && ++run.refused >= 3 && (await send([])).startsWith('written')) run.holds = run.lists
+        return wrote
       })
       // The same document on the team page, once the thread's own page has
       // its write (so the project's name is learned once), with the wait as it
@@ -2697,6 +2878,8 @@ export const register: Register = (on, options) => {
         const project = await named()
         const link = await ownLink($, livePageSetting, teamPageOption, team)
         const doc = pageDoc(applied.m, list, applied.ids, now, project, { thread, modVersion: await modVersionFor($, link, project?.id) })
+        if (finishedAt !== undefined) doc.finishedAt = finishedAt
+        if (title !== undefined) doc.title = title
         return writeTeam($, { op: 'set', data: await withWait($, session, doc) }, link, teamPageOption, project?.id, pageCache, team)
       })
       const project = known

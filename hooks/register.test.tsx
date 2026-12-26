@@ -2412,18 +2412,24 @@ const twoPages = (on: On, calls: McpCall[], own: Record<string, Record<string, u
         ? text('{"exists":false}')
         : text(`{"notice":"…","exists":true,"version":${d.version}}\n<untrusted-document-ab12>\n${JSON.stringify(d.data ?? {})}\n</untrusted-document-ab12>`)
     }
-    const op = (e.args.ops as { op: string; path: string; ifVersion?: number; data?: Record<string, unknown> }[])[0]!
-    const key = `${slug} ${op.path}`
-    const d = docs.get(key)
-    if (op.op === 'update' && d === undefined) return text('Refused: no such document', true)
-    if (op.ifVersion !== d?.version) return text('Refused: the document has changed', true)
-    if (op.op === 'delete') {
-      docs.delete(key)
-      return text('{"results":[{}]}')
+    // Several ops commit all or none.
+    const ops = e.args.ops as { op: string; path: string; ifVersion?: number; data?: Record<string, unknown> }[]
+    for (const op of ops) {
+      const d = docs.get(`${slug} ${op.path}`)
+      if (op.op === 'update' && d === undefined) return text('Refused: no such document', true)
+      if (op.ifVersion !== d?.version) return text('Refused: the document has changed', true)
     }
-    const version = (d?.version ?? 0) + 1
-    docs.set(key, { version, data: op.data })
-    return text(`{"results":[{"version":${version}}]}`)
+    const results = ops.map(op => {
+      const key = `${slug} ${op.path}`
+      if (op.op === 'delete') {
+        docs.delete(key)
+        return {}
+      }
+      const version = (docs.get(key)?.version ?? 0) + 1
+      docs.set(key, { version, data: op.data })
+      return { version }
+    })
+    return text(JSON.stringify({ results }))
   })
   return docs
 }
@@ -2987,4 +2993,309 @@ test('a failed team page lookup is not asked again within the minute', { options
   await $.prompt.compose({ ...COMPOSE, tools: [CHECKLIST] })
   await $.prompt.compose({ ...COMPOSE, tools: [CHECKLIST] })
   expect(calls.filter(c => c.tool === 'get_artifact')).toHaveLength(1)
+})
+
+// ---- finished checklists ---------------------------------------------------
+
+type Written = { title: string; done: number; total: number; updatedAt: string; finishedAt?: string; waiting?: unknown }
+const progressDocs = (docs: ReturnType<typeof twoPages>, slug = PAGE_ID): [string, Written][] =>
+  [...docs].filter(([k]) => k.startsWith(`${slug} `) && /(^| |\/)progress\//.test(k)).map(([k, d]) => [k.slice(slug.length + 1), d.data as Written])
+const T0 = 1_800_000_000_000
+const isoAt = (t: number): string => new Date(t).toISOString()
+const pastPath = (t: number): string => `progress/sess_1_past_${isoAt(t).replace(/[^0-9]/g, '')}`
+
+test('a finished checklist keeps a document of its own, dated when it finished, once another takes its place', { options: { livePage: PAGE_ID } }, async ($, on) => {
+  let t = T0
+  engine(on, [], [], false, () => t)
+  const docs = twoPages(on, [])
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await $.tool.call(card('First\n\n✓ One\n✓ Two'))
+  await settle()
+  const finished = isoAt(t)
+  // The same work sent again later, and retitled, finished when it first did.
+  t += 60_000
+  await $.tool.call(card('First (merged)\n\n✓ One\n✓ Two'))
+  await settle()
+  expect(progressDocs(docs)).toHaveLength(1)
+  expect(progressDocs(docs)[0]![1]).toMatchObject({ title: 'First (merged)', finishedAt: finished })
+  t += 60_000
+  await $.tool.call(card('Second\n\n✱ Three\n○ Four'))
+  await settle()
+  const all = new Map(progressDocs(docs))
+  expect([...all.keys()].sort()).toEqual(['progress/sess_1', pastPath(T0)])
+  expect(all.get(pastPath(T0))).toMatchObject({ title: 'First (merged)', done: 2, total: 2, updatedAt: finished, finishedAt: finished })
+  expect(all.get('progress/sess_1')).toMatchObject({ title: 'Second', done: 0 })
+  expect(all.get('progress/sess_1')!.finishedAt).toBeUndefined()
+})
+
+test('start_new keeps a finished checklist even where the next has the same steps', { options: { livePage: PAGE_ID } }, async ($, on) => {
+  let t = T0
+  engine(on, [], [], false, () => t)
+  const docs = twoPages(on, [])
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await $.tool.call(card('Weekly check\n\n✓ Look\n✓ Report'))
+  await settle()
+  t += 60_000
+  await $.tool.call({ ...card('Weekly check\n\n✱ Look\n○ Report'), start_new: true } as never)
+  await settle()
+  expect(progressDocs(docs).map(([p]) => p).sort()).toEqual(['progress/sess_1', pastPath(T0)])
+})
+
+test('an unfinished checklist, or a finished one given more steps, leaves nothing behind', { options: { livePage: PAGE_ID } }, async ($, on) => {
+  engine(on)
+  const docs = twoPages(on, [])
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await $.tool.call(card('Job\n\n✓ One\n✱ Two'))
+  await $.tool.call(card('Other\n\n✓ Three\n✓ Four'))
+  await $.tool.call(card('Other, longer\n\n✓ Three\n✓ Four\n✱ Five'))
+  await settle()
+  expect(progressDocs(docs).map(([p]) => p)).toEqual(['progress/sess_1'])
+  expect(progressDocs(docs)[0]![1].finishedAt).toBeUndefined()
+})
+
+test('after a restart, the finished checklist the page still holds is kept before the next one', { options: { livePage: PAGE_ID } }, async ($, on) => {
+  engine(on, [], [], false, () => T0 + 60_000)
+  // From a build that named no finish time, with a wait left open.
+  const docs = twoPages(on, [], {
+    'progress/sess_1': { title: 'Before', done: 1, total: 1, pct: 100, updatedAt: isoAt(T0), waiting: { kind: 'question' }, steps: [{ label: 'Old', state: 'done', depth: 0 }] },
+  })
+  on('state.get', (_, e, next) =>
+    (e as { key: string }).key === 'pageSent' ? { value: { value: { 'sess/1': true }, version: 1 } } : next(e),
+  )
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await $.tool.call(card('After\n\n✱ New'))
+  await settle()
+  const kept = new Map(progressDocs(docs)).get(pastPath(T0))
+  expect(kept).toMatchObject({ title: 'Before', finishedAt: isoAt(T0) })
+  expect(kept!.waiting).toBeUndefined()
+})
+
+test('a finished checklist whose write fails is said, and kept at the next update', { options: { livePage: PAGE_ID } }, async ($, on) => {
+  engine(on, [], [], false, () => T0)
+  let down = true
+  on('mcp.call', { tool: 'db_write' }, (_, e, next) =>
+    down && /_past_/.test(JSON.stringify(e.args.ops))
+      ? { value: { content: [{ type: 'text', text: 'server down' }], isError: true } }
+      : next(e),
+  )
+  const docs = twoPages(on, [])
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await $.tool.call(card('First\n\n✓ One'))
+  await settle()
+  const ran = await $.tool.call(card('Second\n\n✱ Two'))
+  await settle()
+  expect(ran.context?.join()).toContain('server down')
+  // The page still holds it, so a run that ends here loses nothing.
+  expect(progressDocs(docs).map(([, d]) => d.title)).toEqual(['First'])
+  down = false
+  await $.tool.call(card('Second\n\n✓ Two'))
+  await settle()
+  expect(new Map(progressDocs(docs)).get(pastPath(T0))).toMatchObject({ title: 'First' })
+  expect(new Map(progressDocs(docs)).get('progress/sess_1')).toMatchObject({ title: 'Second', done: 1 })
+})
+
+test('after a restart, a page that cannot be read is not written over', { options: { livePage: PAGE_ID } }, async ($, on) => {
+  engine(on, [], [], false, () => T0 + 60_000)
+  let down = true
+  on('mcp.call', { tool: 'db_get' }, (_, e, next) =>
+    down ? { value: { content: [{ type: 'text', text: 'busy' }], isError: true } } : next(e),
+  )
+  const docs = twoPages(on, [], {
+    'progress/sess_1': { title: 'Before', done: 1, total: 1, pct: 100, updatedAt: isoAt(T0), steps: [{ label: 'Old', state: 'done', depth: 0 }] },
+  })
+  on('state.get', (_, e, next) =>
+    (e as { key: string }).key === 'pageSent' ? { value: { value: { 'sess/1': true }, version: 1 } } : next(e),
+  )
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  const ran = await $.tool.call(card('After\n\n✱ New'))
+  await settle()
+  expect(ran.context?.join()).toContain('busy')
+  expect(progressDocs(docs).map(([, d]) => d.title)).toEqual(['Before'])
+  // One finished meanwhile is kept too.
+  await $.tool.call(card('Between\n\n✓ Quick'))
+  await settle()
+  down = false
+  await $.tool.call(card('After\n\n✱ New'))
+  await settle()
+  expect(progressDocs(docs).map(([, d]) => d.title).sort()).toEqual(['After', 'Before', 'Between'])
+})
+
+test('a new title that shares only some steps is another checklist', { options: { livePage: PAGE_ID } }, async ($, on) => {
+  engine(on, [], [], false, () => T0)
+  const docs = twoPages(on, [])
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await $.tool.call(card('Fix login\n\n✓ Build\n✓ Test'))
+  await settle()
+  // One step still done is not the same work.
+  await $.tool.call(card('Add export\n\n✓ Build\n✱ Write docs'))
+  await settle()
+  expect(new Map(progressDocs(docs)).get(pastPath(T0))).toMatchObject({ title: 'Fix login' })
+})
+
+test('a finished checklist reworded, or retitled with a repeated step added, is still the same one', { options: { livePage: PAGE_ID } }, async ($, on) => {
+  engine(on)
+  const docs = twoPages(on, [])
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await $.tool.call(card('Phases\n\n✓ Open PR'))
+  await $.tool.call(card('Phases\n\n✓ Open PR 12 (merged)\n✱ Test'))
+  // No header: the title stays.
+  await $.tool.call(card('✓ Open PR 12 (merged)\n✓ Test'))
+  await $.tool.call(card('✓ Open PR 12 (merged)\n✱ Test'))
+  await settle()
+  expect(progressDocs(docs).map(([, d]) => d.title)).toEqual(['Phases'])
+  await $.tool.call(card('Phases\n\n✓ Open PR 12 (merged)\n✓ Test'))
+  await $.tool.call(card('Phases 1-2\n\n✓ Open PR 12 (merged)\n✓ Test\n✱ Phase 2\n  ○ Test'))
+  await settle()
+  expect(progressDocs(docs).map(([, d]) => d.title)).toEqual(['Phases 1-2'])
+})
+
+test('a kept checklist whose write went through unheard does not hold up the next one', { options: { livePage: PAGE_ID } }, async ($, on) => {
+  engine(on, [], [], false, () => T0)
+  let lost = true
+  on('mcp.call', { tool: 'db_write' }, async (_, e, next) => {
+    const ran = await next(e)
+    if (!lost || !/_past_/.test(JSON.stringify(e.args.ops))) return ran
+    lost = false
+    throw new Error('connection dropped')
+  })
+  const docs = twoPages(on, [])
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await $.tool.call(card('First\n\n✓ One'))
+  await settle()
+  await $.tool.call(card('Second\n\n✱ Two'))
+  await settle()
+  await $.tool.call(card('Second\n\n✓ Two'))
+  await settle()
+  expect(progressDocs(docs).map(([, d]) => `${d.title} ${d.done}`).sort()).toEqual(['First 1', 'Second 1'])
+})
+
+for (const how of ['refuses', 'throws on'] as const)
+  test(`a page that ${how} new documents still gets the current checklist`, { options: { livePage: PAGE_ID } }, async ($, on) => {
+  engine(on)
+  on('mcp.call', { tool: 'db_write' }, (_, e, next) => {
+    if (!/_past_/.test(JSON.stringify(e.args.ops))) return next(e)
+    if (how === 'throws on') throw new Error('timed out')
+    return { value: { content: [{ type: 'text', text: 'full' }], isError: true } }
+  })
+  const docs = twoPages(on, [])
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await $.tool.call(card('First\n\n✓ One'))
+  for (const step of ['✱ Two', '✱ Two\n○ Three']) await $.tool.call(card(`Second\n\n${step}`))
+  await settle()
+  expect(progressDocs(docs).map(([, d]) => d.title)).toEqual(['First'])
+  await $.tool.call(card('Second\n\n✓ Two\n✱ Three'))
+  await settle()
+  expect(progressDocs(docs).map(([, d]) => d.title)).toEqual(['Second'])
+})
+
+test('an agent still running when its finished checklist is kept reads as ended there', { options: { livePage: PAGE_ID } }, async ($, on) => {
+  engine(on, [], [], false, () => T0)
+  const docs = twoPages(on, [])
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await $.tool.call(card('First\n\n✱ One'))
+  await $.agent.spawn(SPAWN)
+  await $.tool.call(card('First\n\n✓ One'))
+  await $.tool.call(card('Second\n\n✱ Two'))
+  await settle()
+  const steps = (new Map(progressDocs(docs)).get(pastPath(T0)) as unknown as { steps: { agent?: boolean; state: string }[] }).steps
+  expect(steps.filter(s => s.agent)).toHaveLength(1)
+  expect(steps.map(s => s.state)).not.toContain('active')
+})
+
+// Whatever failed before the clear, and wherever the finished list came from,
+// a list the page held when it was cleared is not brought back.
+for (const [name, before, restarted] of [
+  ['with nothing failed', [], false],
+  ['after a later update of it failed', ['First\n\n✓ One (merged)'], false],
+  ['after the write that would keep it failed', ['Second\n\n✱ Two'], false],
+  ['after both failed', ['First\n\n✓ One (merged)', 'Second\n\n✱ Two'], false],
+  ['after a restart and a failed write that would keep it', ['Second\n\n✱ Two'], true],
+  ['after a restart that went on with it, and both failed', ['First\n\n✓ One', 'Second\n\n✱ Two'], true],
+] as const)
+  test(`a finished checklist cleared from the page does not come back: ${name}`, { options: { livePage: PAGE_ID } }, async ($, on) => {
+    engine(on)
+    let down = false
+    on('mcp.call', { tool: 'db_write' }, (_, e, next) =>
+      down ? { value: { content: [{ type: 'text', text: 'busy' }], isError: true } } : next(e),
+    )
+    const first = { title: 'First', done: 1, total: 1, pct: 100, updatedAt: isoAt(T0), steps: [{ label: 'One', state: 'done', depth: 0 }] }
+    const docs = twoPages(on, [], restarted ? { 'progress/sess_1': first } : {})
+    if (restarted)
+      on('state.get', (_, e, next) =>
+        (e as { key: string }).key === 'pageSent' ? { value: { value: { 'sess/1': true }, version: 1 } } : next(e),
+      )
+    await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+    if (!restarted) await $.tool.call(card('First\n\n✓ One'))
+    await settle()
+    down = true
+    for (const text of before) await $.tool.call(card(text))
+    await settle()
+    down = false
+    expect(docs.delete(`${PAGE_ID} progress/sess_1`)).toBe(true)
+    await $.tool.call(card('Second\n\n✱ Two\n○ Three'))
+    await settle()
+    expect(progressDocs(docs).map(([, d]) => d.title)).toEqual(['Second'])
+  })
+
+for (const isRestarted of [false, true])
+  for (const next of ['✱ Write docs\n○ Publish', '✓ Read the spec\n✱ Write export'])
+    test(`other work sent with no header is a checklist of its own${isRestarted ? ' after a restart' : ''}: ${next.split('\n')[0]}`, { options: { livePage: PAGE_ID } }, async ($, on) => {
+      engine(on)
+      const first = { title: 'Fix login', done: 1, total: 1, pct: 100, updatedAt: isoAt(T0), steps: [{ label: 'Build', state: 'done', depth: 0 }] }
+      const docs = twoPages(on, [], isRestarted ? { 'progress/sess_1': first } : {})
+      if (isRestarted)
+        on('state.get', (_, e, pass) =>
+          (e as { key: string }).key === 'pageSent' ? { value: { value: { 'sess/1': true }, version: 1 } } : pass(e),
+        )
+      await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+      if (!isRestarted) await $.tool.call(card('Fix login\n\n✓ Build'))
+      await $.tool.call(card(next))
+      await settle()
+      const own = next.split('\n')[0]!.slice(2)
+      expect(progressDocs(docs).map(([, d]) => d.title).sort()).toEqual(['Fix login', own])
+    })
+
+test('after a restart, an update with no header goes on under the title the page holds', { options: { livePage: PAGE_ID } }, async ($, on) => {
+  engine(on, [], [], false, () => T0 + 60_000)
+  const docs = twoPages(on, [], {
+    'progress/sess_1': { title: 'Phases', done: 1, total: 1, pct: 100, updatedAt: isoAt(T0), steps: [{ label: 'Open PR', state: 'done', depth: 0 }] },
+  })
+  on('state.get', (_, e, next) =>
+    (e as { key: string }).key === 'pageSent' ? { value: { value: { 'sess/1': true }, version: 1 } } : next(e),
+  )
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await $.tool.call(card('✓ Open PR 12 (merged)'))
+  await settle()
+  expect(progressDocs(docs)).toHaveLength(1)
+  expect(progressDocs(docs)[0]![1]).toMatchObject({ title: 'Phases', finishedAt: isoAt(T0) })
+})
+
+test('a kept checklist takes the project and thread the session learned after it', { options: { livePage: PAGE_ID } }, async ($, on) => {
+  engine(on, [], [], false, () => T0)
+  const docs = twoPages(on, [])
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await $.tool.call(card('First\n\n✓ One'))
+  await settle()
+  await $.prompt.submit({ text: personWake, wait: true, origin: { kind: 'projects-relay' } })
+  await $.tool.call(card('Second\n\n✱ Two'))
+  await settle()
+  const all = new Map(progressDocs(docs)) as Map<string, Written & { project?: unknown; thread?: unknown }>
+  const now = all.get('progress/sess_1')!
+  expect(now.project).toBeDefined()
+  expect(now.thread).toBeDefined()
+  expect(all.get(pastPath(T0))).toMatchObject({ title: 'First', project: now.project, thread: now.thread })
+})
+
+test('a team page gets the current checklist only', { options: { livePage: PAGE_ID, teamPage: TEAM_ID } }, async ($, on) => {
+  engine(on, [], [], false, () => T0)
+  const docs = twoPages(on, [], { 'projects/chan_A1': { team: true } })
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await $.prompt.submit({ text: wake('chan_A1'), wait: true, origin: { kind: 'projects-relay' } })
+  await $.tool.call(card('First\n\n✓ One'))
+  await settle()
+  await $.tool.call(card('Second\n\n✓ Two'))
+  await settle()
+  expect(progressDocs(docs)).toHaveLength(2)
+  expect(progressDocs(docs, TEAM_ID).map(([p]) => p)).toEqual(['people/u_me/progress/sess_1'])
+  expect(progressDocs(docs, TEAM_ID)[0]![1]).toMatchObject({ title: 'Second', finishedAt: isoAt(T0) })
 })
