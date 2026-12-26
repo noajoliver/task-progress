@@ -3211,6 +3211,41 @@ test('a finished checklist cleared from the page does not come back', { options:
   expect(progressDocs(docs).map(([, d]) => d.title)).toEqual(['Second'])
 })
 
+test('one cleared after a later update of it failed does not come back either', { options: { livePage: PAGE_ID } }, async ($, on) => {
+  engine(on)
+  let down = false
+  on('mcp.call', { tool: 'db_write' }, (_, e, next) =>
+    down ? { value: { content: [{ type: 'text', text: 'busy' }], isError: true } } : next(e),
+  )
+  const docs = twoPages(on, [])
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await $.tool.call(card('First\n\n✓ One'))
+  await settle()
+  down = true
+  await $.tool.call(card('First\n\n✓ One (merged)'))
+  await settle()
+  down = false
+  docs.delete(`${PAGE_ID} progress/sess_1`)
+  await $.tool.call(card('Second\n\n✱ Two'))
+  await settle()
+  expect(progressDocs(docs).map(([, d]) => d.title)).toEqual(['Second'])
+})
+
+test('after a restart, an update with no header goes on under the title the page holds', { options: { livePage: PAGE_ID } }, async ($, on) => {
+  engine(on, [], [], false, () => T0 + 60_000)
+  const docs = twoPages(on, [], {
+    'progress/sess_1': { title: 'Phases', done: 1, total: 1, pct: 100, updatedAt: isoAt(T0), steps: [{ label: 'Open PR', state: 'done', depth: 0 }] },
+  })
+  on('state.get', (_, e, next) =>
+    (e as { key: string }).key === 'pageSent' ? { value: { value: { 'sess/1': true }, version: 1 } } : next(e),
+  )
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await $.tool.call(card('✓ Open PR 12 (merged)'))
+  await settle()
+  expect(progressDocs(docs)).toHaveLength(1)
+  expect(progressDocs(docs)[0]![1]).toMatchObject({ title: 'Phases', finishedAt: isoAt(T0) })
+})
+
 test('a kept checklist takes the project and thread the session learned after it', { options: { livePage: PAGE_ID } }, async ($, on) => {
   engine(on, [], [], false, () => T0)
   const docs = twoPages(on, [])
