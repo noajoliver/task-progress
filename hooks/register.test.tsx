@@ -2988,3 +2988,115 @@ test('a failed team page lookup is not asked again within the minute', { options
   await $.prompt.compose({ ...COMPOSE, tools: [CHECKLIST] })
   expect(calls.filter(c => c.tool === 'get_artifact')).toHaveLength(1)
 })
+
+// ---- finished checklists ---------------------------------------------------
+
+type Written = { title: string; done: number; total: number; updatedAt: string; finishedAt?: string; waiting?: unknown }
+const progressDocs = (docs: ReturnType<typeof twoPages>, slug = PAGE_ID): [string, Written][] =>
+  [...docs].filter(([k]) => k.startsWith(`${slug} `) && /(^| |\/)progress\//.test(k)).map(([k, d]) => [k.slice(slug.length + 1), d.data as Written])
+const T0 = 1_800_000_000_000
+const isoAt = (t: number): string => new Date(t).toISOString()
+const pastPath = (t: number): string => `progress/sess_1_past_${isoAt(t).replace(/[^0-9]/g, '')}`
+
+test('a finished checklist keeps a document of its own, dated when it finished, once another takes its place', { options: { livePage: PAGE_ID } }, async ($, on) => {
+  let t = T0
+  engine(on, [], [], false, () => t)
+  const docs = twoPages(on, [])
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await $.tool.call(card('First\n\n✓ One\n✓ Two'))
+  await settle()
+  const finished = isoAt(t)
+  // The same work sent again later, and retitled, finished when it first did.
+  t += 60_000
+  await $.tool.call(card('First (merged)\n\n✓ One\n✓ Two'))
+  await settle()
+  expect(progressDocs(docs)).toHaveLength(1)
+  expect(progressDocs(docs)[0]![1]).toMatchObject({ title: 'First (merged)', finishedAt: finished })
+  t += 60_000
+  await $.tool.call(card('Second\n\n✱ Three\n○ Four'))
+  await settle()
+  const all = new Map(progressDocs(docs))
+  expect([...all.keys()].sort()).toEqual(['progress/sess_1', pastPath(T0)])
+  expect(all.get(pastPath(T0))).toMatchObject({ title: 'First (merged)', done: 2, total: 2, updatedAt: finished, finishedAt: finished })
+  expect(all.get('progress/sess_1')).toMatchObject({ title: 'Second', done: 0 })
+  expect(all.get('progress/sess_1')!.finishedAt).toBeUndefined()
+})
+
+test('start_new keeps a finished checklist even where the next has the same steps', { options: { livePage: PAGE_ID } }, async ($, on) => {
+  let t = T0
+  engine(on, [], [], false, () => t)
+  const docs = twoPages(on, [])
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await $.tool.call(card('Weekly check\n\n✓ Look\n✓ Report'))
+  await settle()
+  t += 60_000
+  await $.tool.call({ ...card('Weekly check\n\n✱ Look\n○ Report'), start_new: true } as never)
+  await settle()
+  expect(progressDocs(docs).map(([p]) => p).sort()).toEqual(['progress/sess_1', pastPath(T0)])
+})
+
+test('an unfinished checklist, or a finished one given more steps, leaves nothing behind', { options: { livePage: PAGE_ID } }, async ($, on) => {
+  engine(on)
+  const docs = twoPages(on, [])
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await $.tool.call(card('Job\n\n✓ One\n✱ Two'))
+  await $.tool.call(card('Other\n\n✓ Three\n✓ Four'))
+  await $.tool.call(card('Other, longer\n\n✓ Three\n✓ Four\n✱ Five'))
+  await settle()
+  expect(progressDocs(docs).map(([p]) => p)).toEqual(['progress/sess_1'])
+  expect(progressDocs(docs)[0]![1].finishedAt).toBeUndefined()
+})
+
+test('after a restart, the finished checklist the page still holds is kept before the next one', { options: { livePage: PAGE_ID } }, async ($, on) => {
+  engine(on, [], [], false, () => T0 + 60_000)
+  // From a build that named no finish time, with a wait left open.
+  const docs = twoPages(on, [], {
+    'progress/sess_1': { title: 'Before', done: 1, total: 1, pct: 100, updatedAt: isoAt(T0), waiting: { kind: 'question' }, steps: [{ label: 'Old', state: 'done', depth: 0 }] },
+  })
+  on('state.get', (_, e, next) =>
+    (e as { key: string }).key === 'pageSent' ? { value: { value: { 'sess/1': true }, version: 1 } } : next(e),
+  )
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await $.tool.call(card('After\n\n✱ New'))
+  await settle()
+  const kept = new Map(progressDocs(docs)).get(pastPath(T0))
+  expect(kept).toMatchObject({ title: 'Before', finishedAt: isoAt(T0) })
+  expect(kept!.waiting).toBeUndefined()
+})
+
+test('a finished checklist whose write fails is said, and kept at the next update', { options: { livePage: PAGE_ID } }, async ($, on) => {
+  engine(on, [], [], false, () => T0)
+  let down = true
+  on('mcp.call', { tool: 'db_write' }, (_, e, next) =>
+    down && /_past_/.test(JSON.stringify(e.args.ops))
+      ? { value: { content: [{ type: 'text', text: 'server down' }], isError: true } }
+      : next(e),
+  )
+  const docs = twoPages(on, [])
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await $.tool.call(card('First\n\n✓ One'))
+  await settle()
+  const ran = await $.tool.call(card('Second\n\n✱ Two'))
+  await settle()
+  expect(ran.context?.join()).toContain('server down')
+  // The thread's own document is up to date all the same.
+  expect(new Map(progressDocs(docs)).get('progress/sess_1')).toMatchObject({ title: 'Second' })
+  down = false
+  await $.tool.call(card('Second\n\n✓ Two'))
+  await settle()
+  expect(new Map(progressDocs(docs)).get(pastPath(T0))).toMatchObject({ title: 'First' })
+})
+
+test('a team page gets the current checklist only', { options: { livePage: PAGE_ID, teamPage: TEAM_ID } }, async ($, on) => {
+  engine(on, [], [], false, () => T0)
+  const docs = twoPages(on, [], { 'projects/chan_A1': { team: true } })
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await $.prompt.submit({ text: wake('chan_A1'), wait: true, origin: { kind: 'projects-relay' } })
+  await $.tool.call(card('First\n\n✓ One'))
+  await settle()
+  await $.tool.call(card('Second\n\n✓ Two'))
+  await settle()
+  expect(progressDocs(docs)).toHaveLength(2)
+  expect(progressDocs(docs, TEAM_ID).map(([p]) => p)).toEqual(['people/u_me/progress/sess_1'])
+  expect(progressDocs(docs, TEAM_ID)[0]![1]).toMatchObject({ title: 'Second', finishedAt: isoAt(T0) })
+})
