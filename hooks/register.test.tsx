@@ -3199,37 +3199,40 @@ test('an agent still running when its finished checklist is kept reads as ended 
   expect(steps.map(s => s.state)).not.toContain('active')
 })
 
-test('a finished checklist cleared from the page does not come back', { options: { livePage: PAGE_ID } }, async ($, on) => {
-  engine(on)
-  const docs = twoPages(on, [])
-  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
-  await $.tool.call(card('First\n\n✓ One'))
-  await settle()
-  docs.delete(`${PAGE_ID} progress/sess_1`)
-  await $.tool.call(card('Second\n\n✱ Two'))
-  await settle()
-  expect(progressDocs(docs).map(([, d]) => d.title)).toEqual(['Second'])
-})
-
-test('one cleared after a later update of it failed does not come back either', { options: { livePage: PAGE_ID } }, async ($, on) => {
-  engine(on)
-  let down = false
-  on('mcp.call', { tool: 'db_write' }, (_, e, next) =>
-    down ? { value: { content: [{ type: 'text', text: 'busy' }], isError: true } } : next(e),
-  )
-  const docs = twoPages(on, [])
-  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
-  await $.tool.call(card('First\n\n✓ One'))
-  await settle()
-  down = true
-  await $.tool.call(card('First\n\n✓ One (merged)'))
-  await settle()
-  down = false
-  docs.delete(`${PAGE_ID} progress/sess_1`)
-  await $.tool.call(card('Second\n\n✱ Two'))
-  await settle()
-  expect(progressDocs(docs).map(([, d]) => d.title)).toEqual(['Second'])
-})
+// Whatever failed before the clear, and wherever the finished list came from,
+// a list the page held when it was cleared is not brought back.
+for (const [name, before, restarted] of [
+  ['with nothing failed', [], false],
+  ['after a later update of it failed', ['First\n\n✓ One (merged)'], false],
+  ['after the write that would keep it failed', ['Second\n\n✱ Two'], false],
+  ['after both failed', ['First\n\n✓ One (merged)', 'Second\n\n✱ Two'], false],
+  ['after a restart and a failed write that would keep it', ['Second\n\n✱ Two'], true],
+  ['after a restart that went on with it, and both failed', ['First\n\n✓ One', 'Second\n\n✱ Two'], true],
+] as const)
+  test(`a finished checklist cleared from the page does not come back: ${name}`, { options: { livePage: PAGE_ID } }, async ($, on) => {
+    engine(on)
+    let down = false
+    on('mcp.call', { tool: 'db_write' }, (_, e, next) =>
+      down ? { value: { content: [{ type: 'text', text: 'busy' }], isError: true } } : next(e),
+    )
+    const first = { title: 'First', done: 1, total: 1, pct: 100, updatedAt: isoAt(T0), steps: [{ label: 'One', state: 'done', depth: 0 }] }
+    const docs = twoPages(on, [], restarted ? { 'progress/sess_1': first } : {})
+    if (restarted)
+      on('state.get', (_, e, next) =>
+        (e as { key: string }).key === 'pageSent' ? { value: { value: { 'sess/1': true }, version: 1 } } : next(e),
+      )
+    await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+    if (!restarted) await $.tool.call(card('First\n\n✓ One'))
+    await settle()
+    down = true
+    for (const text of before) await $.tool.call(card(text))
+    await settle()
+    down = false
+    expect(docs.delete(`${PAGE_ID} progress/sess_1`)).toBe(true)
+    await $.tool.call(card('Second\n\n✱ Two\n○ Three'))
+    await settle()
+    expect(progressDocs(docs).map(([, d]) => d.title)).toEqual(['Second'])
+  })
 
 test('after a restart, an update with no header goes on under the title the page holds', { options: { livePage: PAGE_ID } }, async ($, on) => {
   engine(on, [], [], false, () => T0 + 60_000)

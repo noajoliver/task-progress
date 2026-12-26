@@ -2434,11 +2434,15 @@ export const register: Register = (on, options) => {
     // The run's first list, and how many took its place since.
     first?: { doc: PageDoc; isNew: boolean; isUntitled: boolean }
     lists: number
-    // The list last sent, and whether the page has taken it, now or before.
-    last?: { doc: PageDoc; isOnPage: boolean }
-    // Finished lists still to be kept, by path; toCheck: the page held it, so
-    // it is kept only if its person hasn't cleared it meanwhile.
-    owed: Map<string, { doc: PageDoc; toCheck: boolean }>
+    // The list last sent, whether or not the page took it.
+    last?: PageDoc
+    // The number of the list the page holds, as far as this run knows: -1 is
+    // one from before a restart. Only a write that went through changes it.
+    holds?: number
+    // Finished lists still to be kept, by path, each with its number. The one
+    // the page holds is looked for before every write that would keep it: gone,
+    // it was cleared there and is not brought back.
+    owed: Map<string, { doc: PageDoc; list: number }>
     // The writes with finished lists in them refused in a row.
     refused: number
   }
@@ -2810,20 +2814,18 @@ export const register: Register = (on, options) => {
         const was = run.last
         // An update with no header goes on under the title it had.
         const isUntitled = list.header === '' && !startNew
-        if (isUntitled && was !== undefined) doc.title = title = was.doc.title
-        const isSame = was !== undefined && !startNew && goesOn(was.doc, doc)
+        if (isUntitled && was !== undefined) doc.title = title = was.title
+        const isSame = was !== undefined && !startNew && goesOn(was, doc)
         if (was !== undefined && !isSame) {
+          if (isDoneDoc(was)) run.owed.set(pastDocPath(path, was), { doc: pastDoc(was, doc), list: run.lists })
           run.lists += 1
-          if (isDoneDoc(was.doc)) run.owed.set(pastDocPath(path, was.doc), { doc: pastDoc(was.doc, doc), toCheck: was.isOnPage })
         }
         const finish = (at: string) => {
           doc.finishedAt = finishedAt = at
         }
-        if (isDoneDoc(doc)) finish(isSame && isDoneDoc(was.doc) ? finishOf(was.doc) : doc.updatedAt)
+        if (isDoneDoc(doc)) finish(isSame && isDoneDoc(was) ? finishOf(was) : doc.updatedAt)
         run.first ??= { doc, isNew: startNew, isUntitled }
-        // On the page once any update of this list was, whether or not this one is.
-        const sent = { doc, isOnPage: isSame && was.isOnPage }
-        run.last = sent
+        run.last = doc
         if (pageLink === '') return 'off'
         // After a restart, what the page holds came before this run's first
         // list. The page is not written over before it could be read.
@@ -2836,19 +2838,18 @@ export const register: Register = (on, options) => {
             if (isUntitled && run.lists === 0) doc.title = title = left.doc.title
           }
           const isLeft = left.doc !== undefined && !run.first.isNew && goesOn(left.doc, run.first.doc)
-          if (isLeft && run.lists === 0) sent.isOnPage = true
+          if (left.exists) run.holds = isLeft ? 0 : -1
           if (left.doc !== undefined && isDoneDoc(left.doc)) {
             if (!isLeft)
-              run.owed.set(pastDocPath(path, left.doc), { doc: pastDoc(left.doc, doc), toCheck: false })
+              run.owed.set(pastDocPath(path, left.doc), { doc: pastDoc(left.doc, doc), list: -1 })
             else if (run.lists === 0 && isDoneDoc(doc)) finish(finishOf(left.doc))
           }
         }
-        for (const [at, one] of [...run.owed]) {
-          if (!one.toCheck) continue
+        const held = [...run.owed].filter(([, one]) => one.list === run.holds)
+        if (held.length > 0) {
           const there = await storedPage($, pageLink, pageCache, path)
           if (typeof there === 'string') return there
-          if (!there.exists) run.owed.delete(at)
-          one.toCheck = false
+          if (!there.exists) for (const [at] of held) run.owed.delete(at)
         }
         // Finished lists are kept in the same write that takes their place on
         // the page, all or none: none is lost, and none shows twice. A page that
@@ -2861,9 +2862,9 @@ export const register: Register = (on, options) => {
         const wrote = await send(keeping)
         if (wrote.startsWith('written')) {
           run.refused = 0
-          sent.isOnPage = true
+          run.holds = run.lists
           for (const [at] of keeping) run.owed.delete(at)
-        } else if (keeping.length > 0 && ++run.refused >= 3) sent.isOnPage = (await send([])).startsWith('written') || sent.isOnPage
+        } else if (keeping.length > 0 && ++run.refused >= 3 && (await send([])).startsWith('written')) run.holds = run.lists
         return wrote
       })
       // The same document on the team page, once the thread's own page has
