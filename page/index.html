@@ -564,7 +564,11 @@ const wanted=()=>location.hash.slice(1);
   // member's projects only, so no one restyles another's tile.
   const parts=new Map(),pStyles=new Map(),pBrands=new Map();let ownBrands=new Map();
   const merge=()=>{
-    all=[...parts.values()].flat().sort((a,b)=>at(b.d)-at(a.d));
+    // A finished checklist kept before its thread learned its project or its id
+    // takes them from the thread's current document.
+    const byPath=new Map([...parts.values()].flat().map(x=>[x.path,x.d]));
+    const known=x=>{const b=/^(.+)_past_\d+$/.exec(x.path),c=b&&byPath.get(b[1]);return c?{...x,d:{...x.d,project:x.d.project||c.project,thread:x.d.thread||c.thread}}:x};
+    all=[...parts.values()].flat().map(known).sort((a,b)=>at(b.d)-at(a.d));
     docs=oneEach(all);team=owns===false||docs.some(x=>x.d._who);
     seenMods();
     const theirs=m=>[...m].flatMap(([id,s])=>[...s].map(([k,v])=>[`${id}|${k}`,v]));

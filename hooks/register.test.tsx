@@ -2412,18 +2412,24 @@ const twoPages = (on: On, calls: McpCall[], own: Record<string, Record<string, u
         ? text('{"exists":false}')
         : text(`{"notice":"…","exists":true,"version":${d.version}}\n<untrusted-document-ab12>\n${JSON.stringify(d.data ?? {})}\n</untrusted-document-ab12>`)
     }
-    const op = (e.args.ops as { op: string; path: string; ifVersion?: number; data?: Record<string, unknown> }[])[0]!
-    const key = `${slug} ${op.path}`
-    const d = docs.get(key)
-    if (op.op === 'update' && d === undefined) return text('Refused: no such document', true)
-    if (op.ifVersion !== d?.version) return text('Refused: the document has changed', true)
-    if (op.op === 'delete') {
-      docs.delete(key)
-      return text('{"results":[{}]}')
+    // Several ops commit all or none.
+    const ops = e.args.ops as { op: string; path: string; ifVersion?: number; data?: Record<string, unknown> }[]
+    for (const op of ops) {
+      const d = docs.get(`${slug} ${op.path}`)
+      if (op.op === 'update' && d === undefined) return text('Refused: no such document', true)
+      if (op.ifVersion !== d?.version) return text('Refused: the document has changed', true)
     }
-    const version = (d?.version ?? 0) + 1
-    docs.set(key, { version, data: op.data })
-    return text(`{"results":[{"version":${version}}]}`)
+    const results = ops.map(op => {
+      const key = `${slug} ${op.path}`
+      if (op.op === 'delete') {
+        docs.delete(key)
+        return {}
+      }
+      const version = (docs.get(key)?.version ?? 0) + 1
+      docs.set(key, { version, data: op.data })
+      return { version }
+    })
+    return text(JSON.stringify({ results }))
   })
   return docs
 }
@@ -3105,10 +3111,13 @@ test('after a restart, a page that cannot be read is not written over', { option
   await settle()
   expect(ran.context?.join()).toContain('busy')
   expect(progressDocs(docs).map(([, d]) => d.title)).toEqual(['Before'])
+  // One finished meanwhile is kept too.
+  await $.tool.call(card('Between\n\n✓ Quick'))
+  await settle()
   down = false
   await $.tool.call(card('After\n\n✱ New'))
   await settle()
-  expect(progressDocs(docs).map(([, d]) => d.title).sort()).toEqual(['After', 'Before'])
+  expect(progressDocs(docs).map(([, d]) => d.title).sort()).toEqual(['After', 'Before', 'Between'])
 })
 
 test('a new title that opens the same steps again is another checklist', { options: { livePage: PAGE_ID } }, async ($, on) => {
@@ -3120,6 +3129,37 @@ test('a new title that opens the same steps again is another checklist', { optio
   await $.tool.call(card('Add export\n\n✱ Build\n○ Test'))
   await settle()
   expect(new Map(progressDocs(docs)).get(pastPath(T0))).toMatchObject({ title: 'Fix login' })
+})
+
+test('a finished checklist reworded, or retitled with a repeated step added, is still the same one', { options: { livePage: PAGE_ID } }, async ($, on) => {
+  engine(on)
+  const docs = twoPages(on, [])
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await $.tool.call(card('Phases\n\n✓ Open PR'))
+  await $.tool.call(card('Phases\n\n✓ Open PR 12 (merged)\n✓ Test'))
+  await $.tool.call(card('Phases 1-2\n\n✓ Open PR 12 (merged)\n✓ Test\n✱ Phase 2\n  ○ Test'))
+  await settle()
+  expect(progressDocs(docs).map(([, d]) => d.title)).toEqual(['Phases 1-2'])
+})
+
+test('a kept checklist whose write went through unheard does not hold up the next one', { options: { livePage: PAGE_ID } }, async ($, on) => {
+  engine(on, [], [], false, () => T0)
+  let lost = true
+  on('mcp.call', { tool: 'db_write' }, async (_, e, next) => {
+    const ran = await next(e)
+    if (!lost || !/_past_/.test(JSON.stringify(e.args.ops))) return ran
+    lost = false
+    throw new Error('connection dropped')
+  })
+  const docs = twoPages(on, [])
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await $.tool.call(card('First\n\n✓ One'))
+  await settle()
+  await $.tool.call(card('Second\n\n✱ Two'))
+  await settle()
+  await $.tool.call(card('Second\n\n✓ Two'))
+  await settle()
+  expect(progressDocs(docs).map(([, d]) => `${d.title} ${d.done}`).sort()).toEqual(['First 1', 'Second 1'])
 })
 
 test('a finished checklist cleared from the page does not come back', { options: { livePage: PAGE_ID } }, async ($, on) => {
