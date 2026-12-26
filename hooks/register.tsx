@@ -842,23 +842,24 @@ const keptDoc = (d: Record<string, unknown> | undefined): PageDoc | undefined =>
     ? (d as unknown as PageDoc)
     : undefined
 
-// Whether a checklist goes on with the work of the one before it. A finished
-// list sent again finished under the same title does, however its steps are
-// reworded. One whose steps open again under a new title doesn't. Else it does
-// while at least half of the earlier steps are still in it, so a new title
-// alone, or steps added to a finished list, starts no other work.
+// Whether a checklist goes on with the work of a finished one before it. Under
+// the same title it does, however its steps are reworded or added to, unless
+// none of them is done: that is the work begun again. Under another title it
+// does only while three quarters of the finished steps are still there, done.
 const goesOn = (was: PageDoc, now: PageDoc): boolean => {
-  const isSameTitle = now.title === was.title
-  if (isSameTitle && isDoneDoc(was) && isDoneDoc(now)) return true
-  const own = (d: PageDoc) => d.steps.filter(s => s?.agent !== true)
-  const count = (steps: PageRow[], label: string) => steps.filter(s => s?.label === label).length
-  const before = own(was)
-  const after = own(now)
-  const done = after.filter(s => s?.state === 'done')
-  const kept = [...new Set(before.map(s => s?.label))].map(l => ({ l, n: Math.min(count(before, l), count(after, l)) }))
-  // Fewer of them done than there are still there: some opened again.
-  if (!isSameTitle && isDoneDoc(was) && kept.some(({ l, n }) => count(done, l) < n)) return false
-  return kept.reduce((sum, k) => sum + k.n, 0) * 2 >= before.length
+  if (!isDoneDoc(was)) return now.title === was.title
+  if (now.title === was.title) return now.done > 0
+  const labels = (d: PageDoc) => d.steps.filter(s => s?.agent !== true && s?.state === 'done').map(s => s?.label)
+  const before = labels(was)
+  const after = labels(now)
+  let kept = 0
+  for (const l of before) {
+    const i = after.indexOf(l)
+    if (i < 0) continue
+    after.splice(i, 1)
+    kept += 1
+  }
+  return kept >= before.length * 0.75
 }
 
 const finishOf = (d: PageDoc): string => (Number.isFinite(Date.parse(d.finishedAt ?? '')) ? d.finishedAt! : d.updatedAt)
@@ -873,6 +874,8 @@ const pastDoc = (was: PageDoc, now: PageDoc): PageDoc => {
     ...rest,
     ...(project === undefined ? {} : { project: { ...project } }),
     ...(thread === undefined ? {} : { thread }),
+    // Nothing updates this document again, so no agent stays running on it.
+    steps: was.steps.map(s => (s?.agent === true && s.state === 'active' ? { ...s, state: 'done' as const, note: 'ended' } : s)),
     updatedAt: finishOf(was),
     finishedAt: finishOf(was),
   }
@@ -2436,6 +2439,8 @@ export const register: Register = (on, options) => {
     // Finished lists still to be kept, by path; toCheck: the page held it, so
     // it is kept only if its person hasn't cleared it meanwhile.
     owed: Map<string, { doc: PageDoc; toCheck: boolean }>
+    // The writes with finished lists in them refused in a row.
+    refused: number
   }
   const pageRuns = new Map<string, PageRun>()
   // How the last page write went, as said on a call result.
@@ -2752,7 +2757,9 @@ export const register: Register = (on, options) => {
       // From here a wait's change is queued for the page too; this document
       // reads the wait when its turn to be written comes, so neither one
       // written before it is overwritten with an older wait.
-      const sentBefore = session !== undefined && (await read($, pageSent).catch(() => undefined))?.[session] === true
+      // A state that can't be read counts as sent: the page is then looked at first.
+      const sentBefore =
+        session !== undefined && (await read($, pageSent).catch(() => ({ [session]: true }) as Record<string, boolean>))[session] === true
       if (session !== undefined)
         await update($, pageSent, v => (v[session] === true ? v : { ...v, [session]: true }), {
           lasts: 'transcript',
@@ -2787,6 +2794,7 @@ export const register: Register = (on, options) => {
         return found
       }
       let finishedAt: string | undefined
+      let title: string | undefined
       const work = queuePage(async () => {
         const project = await named()
         const link = await ownLink($, livePageSetting, teamPageOption, team)
@@ -2795,11 +2803,13 @@ export const register: Register = (on, options) => {
         if (session === undefined)
           return writePage($, { op: 'set', data: await withWait($, session, doc) }, link, project?.id, pageCache)
         const path = pageDocPath(session)
-        const run: PageRun = pageRuns.get(session) ?? { isUnread: sentBefore, lists: 0, owed: new Map() }
+        const run: PageRun = pageRuns.get(session) ?? { isUnread: sentBefore, lists: 0, owed: new Map(), refused: 0 }
         pageRuns.set(session, run)
         // This list and the one it takes the place of are on record before
         // anything that can fail.
         const was = run.last
+        // An update with no header goes on under the title it had.
+        if (list.header === '' && !startNew && was !== undefined) doc.title = title = was.doc.title
         const isSame = was !== undefined && !startNew && goesOn(was.doc, doc)
         if (was !== undefined && !isSame) {
           run.lists += 1
@@ -2828,25 +2838,24 @@ export const register: Register = (on, options) => {
         for (const [at, one] of [...run.owed]) {
           if (!one.toCheck) continue
           const there = await storedPage($, pageLink, pageCache, path)
-          if (typeof there !== 'string' && !there.exists) run.owed.delete(at)
+          if (typeof there === 'string') return there
+          if (!there.exists) run.owed.delete(at)
           one.toCheck = false
         }
         // Finished lists are kept in the same write that takes their place on
-        // the page, all or none: none is lost, and none shows twice.
-        const keeping = [...run.owed]
-        const wrote = await writeAt(
-          $,
-          pageLink,
-          { op: 'set', data: await withWait($, session, doc) },
-          pageCache,
-          path,
-          undefined,
-          keeping.map(([at, one]) => [at, one.doc] as const),
-        )
+        // the page, all or none: none is lost, and none shows twice. A page that
+        // refuses them three times in a row (one that takes no new documents)
+        // gets the current list alone, so the thread's card doesn't freeze.
+        const keeping = [...run.owed].slice(0, 20)
+        const data = await withWait($, session, doc)
+        const send = (beside: typeof keeping) =>
+          writeAt($, pageLink, { op: 'set', data }, pageCache, path, undefined, beside.map(([at, one]) => [at, one.doc] as const))
+        const wrote = await send(keeping)
         if (wrote.startsWith('written')) {
+          run.refused = 0
           sent.isOnPage = true
           for (const [at] of keeping) run.owed.delete(at)
-        }
+        } else if (keeping.length > 0 && ++run.refused >= 3) sent.isOnPage = (await send([])).startsWith('written')
         return wrote
       })
       // The same document on the team page, once the thread's own page has
@@ -2858,6 +2867,7 @@ export const register: Register = (on, options) => {
         const link = await ownLink($, livePageSetting, teamPageOption, team)
         const doc = pageDoc(applied.m, list, applied.ids, now, project, { thread, modVersion: await modVersionFor($, link, project?.id) })
         if (finishedAt !== undefined) doc.finishedAt = finishedAt
+        if (title !== undefined) doc.title = title
         return writeTeam($, { op: 'set', data: await withWait($, session, doc) }, link, teamPageOption, project?.id, pageCache, team)
       })
       const project = known
