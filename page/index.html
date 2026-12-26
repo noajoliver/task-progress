@@ -34,6 +34,7 @@ h3,.lbl{font:600 13px Archivo;letter-spacing:.08em;text-transform:uppercase;colo
 .pi{display:inline-grid;place-items:center;width:1.15em;height:1.15em;border-radius:24%;background:var(--pc);color:#fff;vertical-align:-.16em;margin-inline-end:.35em}.pi svg{width:66%;height:66%}.pi.pl{background:none}.pi img{width:100%;height:100%;object-fit:contain;border-radius:inherit}
 .links{display:flex;gap:8px 20px;align-items:baseline;flex-wrap:wrap}
 .style{font:600 14px Archivo,system-ui,sans-serif;color:var(--ink);background:none;border:0;padding:0;text-decoration:underline;cursor:pointer}.pick .repo{font:600 14px Archivo,system-ui,sans-serif;color:var(--ink);background:none;border:0;padding:0;text-decoration:underline;cursor:pointer}
+.link{font:600 14px Archivo,system-ui,sans-serif;color:var(--ink);background:none;border:0;padding:0;text-decoration:underline;cursor:pointer}.more{display:flex;flex-wrap:wrap;gap:8px 20px;align-items:baseline;margin:0}.rows+.more{margin-top:-24px}.newer{color:var(--ink);font-weight:600}
 .pick{border:1px solid var(--line);padding:16px;margin:-12px 0 32px}
 .nm{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:16px}.nm label{font-size:14px;color:var(--grey);width:100%}.nm input{font:16px Archivo,system-ui,sans-serif;color:var(--ink);background:var(--bg);border:1px solid var(--line);padding:6px 10px;flex:1 1 240px}.nm button{font:600 14px Archivo,system-ui,sans-serif;color:var(--ink);background:none;border:1px solid var(--ink);padding:6px 14px;cursor:pointer}
 .pick p{margin:0 0 8px;font-size:14px;color:var(--grey)}.pick p.err{color:var(--red)}
@@ -55,7 +56,7 @@ a.tl{display:block;color:inherit;text-decoration:none;padding:6px 8px;margin:0 -
 .segs{display:flex;gap:3px;margin-top:6px}.segs span{flex:1;height:6px;background:var(--line)}.segs .on{background:var(--accent,var(--ink))}.segs .now{background:var(--accent,var(--ink));opacity:.35}
 .tl .bar,.row .bar{margin:6px 0 0;height:6px}.tl .fill,.row .fill{background:var(--accent,var(--ink))}.tl.stale,.row.stale{color:var(--grey)}.tl.stale .on,.tl.stale .fill,.row.stale .on,.row.stale .fill{background:var(--grey)}
 .tq{display:block;font-size:13px;color:var(--grey);margin-top:4px}.tq.old{color:var(--warn,var(--grey))}
-.tf{font-size:13px;color:var(--grey);border-top:1px solid var(--line);padding-top:10px;text-decoration:none}a.tf:hover,a.tf:focus-visible{color:var(--ink);text-decoration:underline}
+.tf{font-size:13px;color:var(--grey);border-top:1px solid var(--line);padding-top:10px;text-decoration:none}.tf.all{border:0;padding:0;margin-top:-8px;text-decoration:underline}a.tf:hover,a.tf:focus-visible{color:var(--ink);text-decoration:underline}
 .wait{border-inline-start:6px solid var(--warn);background:var(--tile);padding:12px 16px;margin:16px 0 0}.wait b{color:var(--warn)}.wait p{margin:4px 0 0}.wait .when{color:var(--grey);font-size:14px}.wait a{color:var(--ink);font-weight:600;margin-inline-end:16px}
 .waits{background:var(--tile);border-inline-start:6px solid var(--warn);padding:16px 20px;margin-bottom:40px}.waits .lbl{color:var(--warn);margin-bottom:8px}.waits ul{list-style:none;margin:0;padding:0}.waits li{display:block;padding:10px 0;border-bottom:1px solid var(--line)}.waits li:last-child{border-bottom:0}.waits .wt{font-weight:600}.waits .wq{display:block;margin-top:2px}.waits .wa{display:flex;flex-wrap:wrap;gap:4px 16px;font-size:14px;margin-top:4px}.waits .wa a{color:var(--ink);font-weight:600}.waits .wa a+a{color:var(--grey);font-weight:400}.waits .when{color:var(--grey)}
 .chip{color:var(--warn);font-weight:600}
@@ -254,7 +255,7 @@ const COLORS={aqua:'#0e9aa7',blue:'#2f6fe4',green:'#2b9a48',magenta:'#c9348a',or
 let styles=new Map(),saved=new Map(),pending=new Map();
 const restyle=()=>{styles=new Map(saved);for(const[k,p]of pending)styles.set(k,{...saved.get(k),...p.f})};
 // Only names on these lists are used, so a stored value never reaches the markup.
-const styleOf=key=>{const s=key&&styles.get(key)||{};return{icon:Object.hasOwn(ICONS,s.icon)?s.icon:'',color:Object.hasOwn(COLORS,s.color)?s.color:'',name:typeof s.name==='string'?s.name.trim().slice(0,80):'',repoOff:s.repo==='off',team:s.team===true}};
+const styleOf=key=>{const s=key&&styles.get(key)||{};return{icon:Object.hasOwn(ICONS,s.icon)?s.icon:'',color:Object.hasOwn(COLORS,s.color)?s.color:'',name:typeof s.name==='string'?s.name.trim().slice(0,80):'',repoOff:s.repo==='off',team:s.team===true,hideDone:s.hideDone===true}};
 const svg=name=>`<svg viewBox="0 0 256 256" fill="currentColor" aria-hidden="true"><path d="${ICONS[name]}"/></svg>`;
 // A project with no icon set shows the Projects icon in its color; one with neither shows nothing.
 // A project's own logo and color, as a thread found them in its repo: one
@@ -284,11 +285,13 @@ const stepList=d=>`<ol>${(Array.isArray(d.steps)?d.steps:[]).map(s=>{
     const pad=(Number(s.depth)||0)*24;
     return `<li class="${st}${s.agent?' agent':''}" style="padding-inline-start:${pad}px"><span class="m" aria-hidden="true">${s.agent?'⤷':mark[st]}</span><span class="t"><span class="vh">${s.agent?`Subagent, ${stateName[st].toLowerCase()}`:stateName[st]}: </span>${esc(s.label)}${s.note?`<span class="n">${esc(s.note)}</span>`:''}</span></li>`;
   }).join('')}</ol>`;
-// A finished card, or one that stopped, can be cleared from the page.
+// A card that stopped, or has waited long, can be cleared from the page. A
+// finished one is not: a project's view hides and shows those instead. On a
+// team page it is, as its person's way to take it back from the team.
 // A member clears their own cards; the owner and editors clear any. Where the
 // page isn't told who may, the button shows and a refusal says so.
 const mayClear=d=>editor!==false||!!(d._who&&d._who===me);
-const clearBtn=(d,id)=>mayClear(d)&&((isDone(d)&&!isWaiting(d))||isStale(d)||waitedLong(d))?`<button class="clear" data-id="${esc(id)}">Clear</button>`:'';
+const clearBtn=(d,id)=>mayClear(d)&&(isStale(d)||waitedLong(d)||(d._who&&isDone(d)&&!isWaiting(d)))?`<button class="clear" data-id="${esc(id)}">Clear</button>`:'';
 // One thread's full card, in its own view: its title is the page's h1.
 const card=(d,id,tag,h='h2')=>{
   const pct=pctOf(d);
@@ -338,7 +341,7 @@ const wanted=()=>location.hash.slice(1);
   // Draw a view, tinted in its project's color, keeping the focus on the
   // button that had it, as a live update redraws the whole view.
   const paint=(html,key)=>{
-    const a=document.activeElement,f=a&&a.closest&&a.closest('#threads')?['data-color','data-icon','data-key','data-id','data-row'].find(n=>a.hasAttribute(n)):'';
+    const a=document.activeElement,f=a&&a.closest&&a.closest('#threads')?['data-color','data-icon','data-key','data-id','data-row','data-hide','data-more','data-fewer'].find(n=>a.hasAttribute(n)):'';
     const fv=f?a.getAttribute(f):'';
     // A name being typed survives a redraw, with its caret.
     const typing=$('pname'),tv=typing&&typing.value,tf=typing&&typing===a,ts=tf&&[a.selectionStart,a.selectionEnd];
@@ -347,15 +350,40 @@ const wanted=()=>location.hash.slice(1);
     const c=colorOf(key);if(c)el.style.setProperty('--accent',c);else el.style.removeProperty('--accent');
     if(f){const b=[...el.querySelectorAll(`[${f}]`)].find(b=>b.getAttribute(f)===fv);if(b)b.focus();}
   };
-  // One project: a row per thread still going (waiting first, the newest 12),
-  // then the one that finished last. A row opens to the thread's steps.
+  // Every finished checklist of a project, newest first: its threads that are
+  // done, and those a thread finished before its current one (documents another
+  // stands in for). A refresh is only a copy: a superseded one is left out,
+  // and a finished one that stands for its thread stands for the thread's newest own
+  // document, so the same work never counts twice. A past one's wait is over.
+  const copied=x=>{const t=threadOf(x.d),same=y=>threadOf(y.d)===t&&(y.d._who||'')===(x.d._who||''),now=docs.find(same).d;
+    return isRefill(x.d)||(isRefill(now)&&isDone(now)&&all.find(y=>same(y)&&!isRefill(y.d))===x)};
+  const finishedOf=key=>all.filter(x=>groupOf(x.d)===key&&isDone(x.d)&&(docs.includes(x)?!isWaiting(x.d):!copied(x))).map(x=>docs.includes(x)?x:{...x,d:{...x.d,waiting:undefined}});
+  // The heading a finished checklist goes under: the day it finished.
+  const dayOf=t=>{const d=new Date(t);if(isNaN(d))return 'earlier';const n=new Date(),y=new Date(n.getFullYear(),n.getMonth(),n.getDate()-1);
+    return d.toDateString()===n.toDateString()?'today':d.toDateString()===y.toDateString()?'yesterday':d.toLocaleDateString([],{month:'short',day:'numeric',...(d.getFullYear()===n.getFullYear()?{}:{year:'numeric'})})};
+  const clock=t=>{const d=new Date(t);return isNaN(d)?'':` <time datetime="${esc(d.toISOString())}" title="${esc(time(t))}">${esc(d.toLocaleTimeString([],{hour:'numeric',minute:'2-digit'}))}</time>`};
+  // Whether a project's completed work is hidden: kept with the project's picks
+  // for who may set them, else for this visit only. A member's own choice,
+  // copied to a team page with their picks, hides nothing from the team.
+  const hideHere=new Map();let hideTry=0;
+  const hidesDone=key=>hideHere.has(key)?hideHere.get(key):!key.includes('|')&&styleOf(key).hideDone;
+  // How many rows a project's view shows, more at each "Show more".
+  const FIRST=5,MORE=10,limits=new Map();
+  // One project: a row per thread still going (waiting first, gone quiet
+  // last), then its finished work by day, five rows in all until more are
+  // asked for. A row opens to the thread's steps.
   const row=x=>{const d=x.d,st=isStale(d),w=isWaiting(d),fin=isDone(d)&&!w,{done,total}=steps(d),o=opened.has(x.id)?opened.get(x.id):w;
-    return `<details class="row${st?' stale':''}"${o?' open':''}><summary data-row="${esc(x.id)}"><span class="rp">${pctOf(d)}%</span><span class="rt"><span class="tt"><span>${esc(d.title||'Progress')}</span><span class="tc">${w?`<span class="chip">${chipText(d)}</span>`+(total?' · ':''):''}${fin?'finished':total?`${done}/${total}`:''}</span></span>${segs(d,!st&&!fin)}${nowLine(d)}</span></summary><div class="rb">${waitBox(d)}${stepList(d)}<p class="rl">${w?'':openLink(d)}<a href="#${threadView(x.id)}">Full view</a>${clearBtn(d,x.id)}</p></div></details>`};
+    return `<details class="row${st?' stale':''}"${o?' open':''}><summary data-row="${esc(x.id)}"><span class="rp">${pctOf(d)}%</span><span class="rt"><span class="tt"><span>${esc(d.title||'Progress')}</span><span class="tc">${w?`<span class="chip">${chipText(d)}</span>`+(total?' · ':''):''}${fin?`finished${clock(d.updatedAt)}`:total?`${done}/${total}`:''}</span></span>${segs(d,!st&&!fin)}${nowLine(d)}</span></summary><div class="rb">${waitBox(d)}${stepList(d)}<p class="rl">${w?'':openLink(d)}<a href="#${threadView(x.id)}">Full view</a>${clearBtn(d,x.id)}</p></div></details>`};
   const project=(g,view)=>{
     const mine=g?g.docs:[];
     // A thread waiting on its person comes first, finished or not.
-    const active=[...mine.filter(x=>isWaiting(x.d)),...mine.filter(x=>!isWaiting(x.d)&&!isDone(x.d))].slice(0,12);
-    const finished=mine.find(x=>isDone(x.d)&&!isWaiting(x.d));
+    const active=[...mine.filter(x=>isWaiting(x.d)),...mine.filter(x=>!isWaiting(x.d)&&!isDone(x.d)&&!isStale(x.d)),...mine.filter(x=>isStale(x.d))];
+    const finished=g?finishedOf(g.key):[],hidden=!!g&&hidesDone(g.key),limit=limits.get(view)||FIRST;
+    const open=active.slice(0,limit),past=hidden?[]:finished.slice(0,limit-open.length);
+    // What the rows leave out, counted.
+    const left=[[active.length-open.length,'unfinished'],[hidden?0:finished.length-past.length,'completed']].filter(([n])=>n>0).map(([n,w])=>`${n} more ${w}`).join(' · ');
+    const days=[];for(const x of past){const k=dayOf(x.d.updatedAt),l=days[days.length-1];if(l&&l.k===k)l.rows.push(x);else days.push({k,rows:[x]})}
+    const foot=(left?`<span class="meta">${left}</span><button class="link" data-more="${esc(view)}">Show more</button>`:'')+(limit>FIRST&&open.length+past.length>FIRST?`<button class="link" data-fewer="${esc(view)}">Show fewer</button>`:'');
     document.title=`${badgeCount(mine)}${g?g.name:'Project'}: live progress`;
     $('empty').hidden=mine.length>0;
     $('empty').textContent='No progress yet. A thread of this project shows up here at its first checklist update.';
@@ -363,7 +391,7 @@ const wanted=()=>location.hash.slice(1);
     const key=g?g.key:view.startsWith('p-')?'chan_'+view.slice(2):'';
     const ok=/^chan_[A-Za-z0-9]+$/.test(key);
     if(picking&&picking!==key)picking='';
-    paint(`<div class="top"><h1>${badge(key)}${esc(g?g.name:view==='no-project'?'No project':'This project')}</h1><span class="links">${g&&other({_who:g.who})?`<span class="meta">${esc(other({_who:g.who}))}</span>`:''}${ok&&ready&&editor!==false?`<button class="style" data-key="${esc(key)}" aria-expanded="${picking===key}">Name, icon and color</button>`:''}<a href="#all">All projects</a></span></div>`+(ok&&picking===key?picker(key):'')+(active.length?`<div class="rows">${active.map(row).join('')}</div>`:'')+(finished?`<p class="lbl">Finished last</p><div class="rows">${row(finished)}</div>`:''),key);
+    paint(`<div class="top"><h1>${badge(key)}${esc(g?g.name:view==='no-project'?'No project':'This project')}</h1><span class="links">${g&&other({_who:g.who})?`<span class="meta">${esc(other({_who:g.who}))}</span>`:''}${ok&&ready&&editor!==false?`<button class="style" data-key="${esc(key)}" aria-expanded="${picking===key}">Name, icon and color</button>`:''}${finished.length?`<button class="link" data-hide="${esc(g.key)}">${hidden?`Show completed (${finished.length})`:'Hide completed'}</button>`:''}<a href="#all">All projects</a></span></div>`+(ok&&picking===key?picker(key):'')+(open.length?`<div class="rows">${open.map(row).join('')}</div>`:'')+days.map(d=>`<h2 class="lbl">Finished ${esc(d.k)}</h2><div class="rows">${d.rows.map(row).join('')}</div>`).join('')+(hidden&&!active.length&&finished.length?'<p class="meta">Nothing in progress. Completed work is hidden.</p>':'')+(foot?`<p class="more">${foot}</p>`:''),key);
   };
   // Every project as a tile: a figure for how far its threads still going are,
   // a line with a step-by-step bar for each of them, and the one that
@@ -410,7 +438,7 @@ const wanted=()=>location.hash.slice(1);
     const tile=g=>{
       // A thread waiting on its person stays listed, finished or not.
       const going=g.docs.filter(x=>!isDone(x.d)||isWaiting(x.d));
-      const last=g.docs.find(x=>isDone(x.d)&&!isWaiting(x.d));
+      const fins=hidesDone(g.key)?[]:finishedOf(g.key),last=fins[0];
       const on=going.filter(x=>!isStale(x.d));
       // The figure counts the threads still going;
       // a project whose threads have all gone quiet counts those, greyed.
@@ -418,7 +446,7 @@ const wanted=()=>location.hash.slice(1);
       const p=counted.length?figure(counted).pct:100;
       const a=on.reduce((n,x)=>n+running(x.d),0);
       const sub=on.length?plural(on.length,'thread')+' going'+(a?' · '+plural(a,'agent'):''):going.length?'Gone quiet':'All done';
-      const foot=last?`<a class="tf" href="#${threadView(last.id)}">Finished last: ${esc(last.d.title||'Progress')} · ${rel(last.d.updatedAt)}</a>`:`<span class="tf">Updated ${rel(g.docs[0].d.updatedAt)}</span>`;
+      const foot=last?`<a class="tf" href="#${threadView(last.id)}">Finished last: ${esc(last.d.title||'Progress')} · ${rel(last.d.updatedAt)}</a>${fins.length>1?`<a class="tf all" href="#${viewOf(g.key)}">All ${fins.length} finished</a>`:''}`:`<span class="tf">Updated ${rel(g.docs[0].d.updatedAt)}</span>`;
       return `<section class="tile${!on.length&&going.length?' quiet':''}"${accent(g.key)}><div class="th"><div class="num">${p}%</div><div><h2><a href="#${viewOf(g.key)}">${badge(g.key)}${esc(g.name)}</a></h2><div class="meta">${g.who?esc(names.get(g.who)||'Someone')+' · ':''}${sub}</div></div></div>${going.length?`<div class="tls">${going.slice(0,12).map(line).join('')}</div>`:''}${foot}</section>`;
     };
     // Live projects first, then those gone quiet or done, each newest first.
@@ -432,12 +460,14 @@ const wanted=()=>location.hash.slice(1);
   const thread=(gs,view)=>{
     // A link to a document another stands in for opens the one shown for its thread.
     const v=all.find(x=>threadView(x.id)===view);
-    const x=v&&(docs.includes(v)?v:docs.find(y=>(y.d._who||'')===(v.d._who||'')&&threadOf(y.d)===threadOf(v.d)));
-    const g=x&&gs.find(g=>g.docs.includes(x));
+    // One the thread finished earlier opens as itself, with a link to the newest.
+    const now=v&&(docs.includes(v)?v:docs.find(y=>(y.d._who||'')===(v.d._who||'')&&threadOf(y.d)===threadOf(v.d)));
+    const x=v&&v!==now&&isDone(v.d)&&!copied(v)?{...v,d:{...v.d,waiting:undefined}}:now;
+    const g=x&&gs.find(g=>g.key===groupOf(x.d));
     document.title=`${x?badgeCount([x]):''}${x?x.d.title||'Progress':'Thread'}: live progress`;
     $('empty').hidden=!!x;
     $('empty').textContent='This thread is no longer on the page: it was cleared.';
-    paint(`<div class="top">${g?`<a href="#${viewOf(g.key)}">${badge(g.key)}${esc(g.name)}</a>`:'<span></span>'}<a href="#all">All projects</a></div>`+(x?card(x.d,x.id,'','h1'):''),g?g.key:'');
+    paint(`<div class="top">${g?`<a href="#${viewOf(g.key)}">${badge(g.key)}${esc(g.name)}</a>`:'<span></span>'}<a href="#all">All projects</a></div>`+(x&&x!==now&&now?`<p class="meta">Finished earlier in this thread. <a class="newer" href="#${threadView(now.id)}">See its latest progress</a></p>`:'')+(x?card(x.d,x.id,'','h1'):''),g?g.key:'');
   };
   const draw=()=>{
     if(!loaded)return;
@@ -464,11 +494,11 @@ const wanted=()=>location.hash.slice(1);
       if(top.has(key)||made.has(key))await ref.update(change);else{await ref.set({...change});made.add(key);}
     });
     chain.set(key,job.catch(()=>{}));
-    try{await job;if(pending.get(key)===p&&p.n===mine){pending.delete(key);restyle();draw();}}
+    try{await job;if(pending.get(key)===p&&p.n===mine){pending.delete(key);restyle();draw();}return true;}
     catch(e){
       pending.delete(key);restyle();
       pickNote=e&&e.code==='invalid_argument'?'Only the owner or an editor can change this project\'s settings.':'Could not save.';
-      draw();
+      draw();return false;
     }
   };
   $('threads').addEventListener('submit',ev=>{
@@ -483,6 +513,20 @@ const wanted=()=>location.hash.slice(1);
     if(sm){opened.set(sm.dataset.row,!sm.parentElement.open);return;}
     const o=ev.target.closest('button.style');
     if(o){picking=picking===o.dataset.key?'':o.dataset.key;pickNote='';draw();return;}
+    const l=ev.target.closest('button.link');
+    if(l){
+      const{more,fewer,hide}=l.dataset;
+      if(more!==undefined)limits.set(more,(limits.get(more)||FIRST)+MORE);
+      else if(fewer!==undefined)limits.delete(fewer);
+      else{
+        const to=!hidesDone(hide);
+        // Saved where the project has picks this viewer may set; a refusal, or
+        // a project with none, keeps the choice for this visit.
+        if(/^chan_[A-Za-z0-9]+$/.test(hide)&&ready&&editor!==false){hideHere.delete(hide);const n=hideTry=hideTry+1;if(await save(hide,{hideDone:to})===false&&n===hideTry){pickNote='';hideHere.set(hide,to);draw()}return;}
+        hideHere.set(hide,to);
+      }
+      draw();return;
+    }
     const p=ev.target.closest('.pick button');
     if(p&&picking){
       if(p.dataset.team)save(picking,{team:p.dataset.team==='on'});
@@ -496,8 +540,9 @@ const wanted=()=>location.hash.slice(1);
     // Clear removes the card's document and every refresh of that thread, the
     // refreshes first, so a refresh never takes the card's place. A thread's
     // own documents stay unless shown: only the thread itself writes those.
+    // Clearing a checklist the thread finished earlier leaves its refreshes: they show newer progress.
     const x=all.find(x=>x.id===b.dataset.id),t=x?threadOf(x.d):'';
-    const fills=t?all.filter(y=>y!==x&&(y.d._who||'')===(x.d._who||'')&&threadOf(y.d)===t&&isRefill(y.d)).map(y=>y.path):[];
+    const fills=t&&docs.includes(x)?all.filter(y=>y!==x&&(y.d._who||'')===(x.d._who||'')&&threadOf(y.d)===t&&isRefill(y.d)).map(y=>y.path):[];
     try{
       if(!x)throw new Error('gone');
       const r=await Promise.allSettled(fills.map(p=>db.doc(p).delete()));
